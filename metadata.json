@@ -1,0 +1,6 @@
+{
+  "name": "m²s",
+  "description": "Complete Android entertainment hub for online and offline music, real-time FFT visualizers, hardware equalizer, movies, eBooks, audiobooks, and natural story voice TTS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

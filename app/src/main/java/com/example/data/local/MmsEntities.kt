@@ -1,0 +1,72 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "tracks")
+data class TrackEntity(
+  @PrimaryKey val id: String,
+  val title: String,
+  val artist: String,
+  val album: String,
+  val folder: String,
+  val durationMs: Long,
+  val mediaUri: String,
+  val artworkUri: String?,
+  val isOnline: Boolean,
+  val category: String,
+  val language: String,
+  val isFavorite: Boolean = false,
+  val lastPlayedAt: Long = 0L,
+  val playCount: Int = 0,
+  val lyrics: String? = null,
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val name: String,
+  val description: String = "",
+  val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "playlist_tracks", primaryKeys = ["playlistId", "trackId"])
+data class PlaylistTrackCrossRef(
+  val playlistId: Long,
+  val trackId: String,
+  val addedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "books")
+data class BookEntity(
+  @PrimaryKey val id: String,
+  val title: String,
+  val author: String,
+  val language: String,
+  val category: String,
+  val description: String,
+  val coverUrl: String?,
+  val downloadUrl: String?,
+  val format: String, // "EPUB", "PDF", "TXT", "AUDIOBOOK"
+  val isAudiobook: Boolean = false,
+  val audiobookStreamUrlsJson: String? = null,
+  val localFilePath: String? = null,
+  val isDownloaded: Boolean = false,
+  val lastReadPage: Int = 0,
+  val lastReadChapter: Int = 0,
+  val totalPagesOrChapters: Int = 1,
+  val lastOpenedAt: Long = 0L,
+  val sourceLicense: String = "Public Domain / Open Access",
+)
+
+@Entity(tableName = "book_annotations")
+data class BookAnnotationEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val bookId: String,
+  val chapterIndex: Int,
+  val pageOrParagraphIndex: Int,
+  val snippet: String,
+  val isBookmark: Boolean,
+  val isHighlight: Boolean,
+  val createdAt: Long = System.currentTimeMillis(),
+)
