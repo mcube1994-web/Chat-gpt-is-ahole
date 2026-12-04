@@ -117,6 +117,9 @@ fun MmsAppRoot(
   val settings by vm.settings.collectAsStateWithLifecycle()
   val offlineTracks by vm.offlineTracks.collectAsStateWithLifecycle()
   val onlineMusicResults by vm.onlineMusicResults.collectAsStateWithLifecycle()
+  val cachedOnlineSongs by vm.cachedOnlineSongs.collectAsStateWithLifecycle()
+  val recentMusicSearches by vm.recentMusicSearches.collectAsStateWithLifecycle()
+  val isOnlineMusicFromCache by vm.isOnlineMusicFromCache.collectAsStateWithLifecycle()
   val onlineMusicCategory by vm.onlineMusicCategory.collectAsStateWithLifecycle()
   val onlineMusicLanguage by vm.onlineMusicLanguage.collectAsStateWithLifecycle()
   val onlineMusicSearchQuery by vm.onlineMusicSearchQuery.collectAsStateWithLifecycle()
@@ -400,7 +403,7 @@ fun MmsAppRoot(
               isDay = locationIsDay,
               recentlyPlayed = recentlyPlayed,
               aiSuggestedTracks = aiSuggestedTracks,
-              trendingMusic = onlineMusicResults,
+              trendingMusic = onlineMusicResults.ifEmpty { cachedOnlineSongs },
               offlineTracks = offlineTracks,
               recentlyReadBooks = recentlyReadBooks,
               recommendedBooks = onlineBooksResults,
@@ -549,6 +552,8 @@ fun MmsAppRoot(
               playlists = playlists,
               aiSuggestedTracks = aiSuggestedTracks,
               shuffleMode = playbackState.shuffleMode,
+              isFromCache = isOnlineMusicFromCache,
+              recentSearches = recentMusicSearches,
               isLoading = isLoadingOnlineMusic,
               errorMessage = onlineMusicError,
               onBack = { navController.popBackStack() },

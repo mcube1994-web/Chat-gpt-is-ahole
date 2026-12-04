@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "tracks")
@@ -20,6 +21,34 @@ data class TrackEntity(
   val lastPlayedAt: Long = 0L,
   val playCount: Int = 0,
   val lyrics: String? = null,
+  val cachedAt: Long = System.currentTimeMillis(),
+  val resolvedStreamUrl: String? = null,
+  val resolvedStreamAt: Long = 0L,
+)
+
+@Entity(tableName = "cached_search_queries")
+data class CachedSearchQueryEntity(
+  @PrimaryKey val cacheKey: String,
+  val category: String,
+  val language: String,
+  val queryText: String,
+  val resultCount: Int = 0,
+  val cachedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "search_cache_tracks",
+  primaryKeys = ["cacheKey", "trackId"],
+  indices = [
+    Index(value = ["cacheKey"]),
+    Index(value = ["trackId"]),
+  ],
+)
+data class SearchCacheTrackCrossRef(
+  val cacheKey: String,
+  val trackId: String,
+  val rankOrder: Int = 0,
+  val cachedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(tableName = "playlists")

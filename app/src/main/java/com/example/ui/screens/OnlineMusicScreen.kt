@@ -67,6 +67,7 @@ import coil.compose.AsyncImage
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Shuffle
 import com.example.audio.ShuffleMode
+import com.example.data.local.CachedSearchQueryEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
 import com.example.data.remote.YouTubeMusicRepository
@@ -95,6 +96,8 @@ fun OnlineMusicScreen(
   playlists: List<PlaylistEntity>,
   aiSuggestedTracks: List<TrackEntity> = emptyList(),
   shuffleMode: ShuffleMode = ShuffleMode.OFF,
+  isFromCache: Boolean = false,
+  recentSearches: List<CachedSearchQueryEntity> = emptyList(),
   isLoading: Boolean,
   errorMessage: String?,
   onBack: () -> Unit,
@@ -181,6 +184,52 @@ fun OnlineMusicScreen(
       shape = RoundedCornerShape(16.dp),
       modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("online_music_search"),
     )
+
+    if (recentSearches.isNotEmpty()) {
+      Spacer(Modifier.height(6.dp))
+      LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        item {
+          Text(
+            "Cached Searches:",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        items(recentSearches.take(6)) { item ->
+          FilterChip(
+            selected = searchQuery.equals(item.queryText, ignoreCase = true),
+            onClick = {
+              searchQuery = item.queryText
+              showYouTubeWebFallback = false
+              onSelectCategory(item.category, item.queryText, item.language)
+            },
+            label = { Text(item.queryText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          )
+        }
+      }
+    }
+
+    if (isFromCache && tracks.isNotEmpty()) {
+      Spacer(Modifier.height(6.dp))
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("offline_room_cache_badge"),
+      ) {
+        Text(
+          text = "Offline Cache Active • Showing ${tracks.size} Room-saved songs & metadata",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
 
     Spacer(Modifier.height(10.dp))
 

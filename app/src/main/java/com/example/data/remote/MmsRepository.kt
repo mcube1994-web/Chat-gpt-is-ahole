@@ -6,10 +6,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.local.BookAnnotationEntity
 import com.example.data.local.BookEntity
+import com.example.data.local.CachedSearchQueryEntity
 import com.example.data.local.MIN_SONG_DURATION_MS
 import com.example.data.local.MmsDao
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistTrackCrossRef
+import com.example.data.local.SearchCacheTrackCrossRef
 import com.example.data.local.TrackEntity
 import com.example.data.local.VideoEntity
 import com.example.reader.BookContentFilter
@@ -24,6 +26,12 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+
+data class CachedMusicFetchResult(
+  val tracks: List<TrackEntity>,
+  val isFromCache: Boolean,
+  val cachedAtMs: Long? = null,
+)
 
 class MmsRepository(
   private val context: Context,
@@ -53,6 +61,11 @@ class MmsRepository(
       }
     }
   val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+  val cachedOnlineSongs: Flow<List<TrackEntity>> =
+    dao.observeAllCachedOriginalTracks().map { list ->
+      list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+    }
+  val recentSearchQueries: Flow<List<CachedSearchQueryEntity>> = dao.observeRecentSearchQueries()
   val offlineVideos: Flow<List<VideoEntity>> = dao.observeOfflineVideos()
   val onlineVideos: Flow<List<VideoEntity>> = dao.observeOnlineVideos()
   val allBooks: Flow<List<BookEntity>> =
@@ -63,7 +76,21 @@ class MmsRepository(
     dao.observeRecentlyReadBooks().map { list -> list.filterNot { BookContentFilter.isExcludedBook(it) } }
 
   fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>> = dao.observePlaylistTracks(playlistId)
+  fun observeCachedSearchResults(
+    category: String,
+    searchQuery: String = "",
+    languageFilter: String = "All",
+  ): Flow<List<TrackEntity>> = dao.observeCachedSearchTracks(buildMusicCacheKey(category, searchQuery, languageFilter))
+
   fun observeAnnotations(bookId: String): Flow<List<BookAnnotationEntity>> = dao.observeAnnotations(bookId)
+
+  suspend fun cacheResolvedStreamUrl(trackId: String, streamUrl: String) {
+    withContext(Dispatchers.IO) {
+      if (streamUrl.startsWith("http")) {
+        dao.updateTrackResolvedStream(trackId, streamUrl)
+      }
+    }
+  }
 
   suspend fun purgeShortTracks() =
     withContext(Dispatchers.IO) {
@@ -363,16 +390,41 @@ class MmsRepository(
       entity
     }
 
-  /**
-   * Retrieves ONLY genuine, official original songs (Spotify-grade studio catalog via Deezer & iTunes
-   * paired with YouTube Music Official Songs full-length audio resolution).
-   * Strictly removes Audius amateur uploads, Internet Archive recordings, covers, karaoke, and edits.
-   */
-  suspend fun fetchOnlineMusic(
+  fun buildMusicCacheKey(
+    category: String,
+    searchQuery: String = "",
+    languageFilter: String = "All",
+  ): String {
+    val effectiveLang =
+      when {
+        !languageFilter.equals("All", ignoreCase = true) -> languageFilter
+        category in setOf("Bengali", "Hindi", "English", "Instrumental") -> category
+        else -> "All"
+      }
+    return "${category.trim().lowercase()}|${effectiveLang.trim().lowercase()}|${searchQuery.trim().lowercase()}"
+  }
+
+  suspend fun getCachedMusicInstant(
     category: String,
     searchQuery: String = "",
     languageFilter: String = "All",
   ): List<TrackEntity> =
+    withContext(Dispatchers.IO) {
+      readBestOfflineMusicCache(category, searchQuery, languageFilter)
+    }
+
+  /**
+   * Cache-first / Offline-resilient Spotify-grade music fetcher:
+   * - Fetches verified studio tracks & resolves top audio streams when online, caching full
+   *   TrackEntity metadata + exact ranked search query results inside Room.
+   * - When internet is unavailable or returns empty, seamlessly serves cached Room tracks
+   *   and offline search matches without requiring network connectivity.
+   */
+  suspend fun fetchOnlineMusicWithCache(
+    category: String,
+    searchQuery: String = "",
+    languageFilter: String = "All",
+  ): CachedMusicFetchResult =
     withContext(Dispatchers.IO) {
       dao.deleteShortTracks(MIN_SONG_DURATION_MS)
       dao.purgeNonOriginalOnlineTracks()
@@ -383,30 +435,41 @@ class MmsRepository(
           category in setOf("Bengali", "Hindi", "English", "Instrumental") -> category
           else -> "All"
         }
+      val cacheKey = buildMusicCacheKey(category, searchQuery, effectiveLang)
 
       // 1. Primary Spotify-grade Official Studio Catalog (Deezer Charts/Search + iTunes Official Music)
       val catalogTracks =
-        OriginalMusicCatalog.fetchVerifiedOriginalCatalog(
-          category = category,
-          searchQuery = searchQuery,
-          languageFilter = effectiveLang,
-        )
+        runCatching {
+          OriginalMusicCatalog.fetchVerifiedOriginalCatalog(
+            category = category,
+            searchQuery = searchQuery,
+            languageFilter = effectiveLang,
+          )
+        }.getOrDefault(emptyList())
 
       // 2. Supplement or serve Official YouTube Music Songs (Topic / VEVO / Artist Official Audio)
       val combined =
-        if (category == "YouTube Music" && catalogTracks.isEmpty()) {
-          val ytQuery = searchQuery.ifBlank { "top hits" }
-          YouTubeMusicRepository.searchAndResolveTracks(ytQuery, effectiveLang, maxItems = 18)
-        } else if (searchQuery.isNotBlank() && catalogTracks.size < 8) {
-          val ytSupplement = YouTubeMusicRepository.searchAndResolveTracks(searchQuery, effectiveLang, maxItems = 10)
-          (catalogTracks + ytSupplement).distinctBy { OriginalMusicCatalog.dedupeNormalizedKey(it.title, it.artist) }
-        } else {
-          catalogTracks
-        }
+        runCatching {
+          if (category == "YouTube Music" && catalogTracks.isEmpty()) {
+            val ytQuery = searchQuery.ifBlank { "top hits" }
+            YouTubeMusicRepository.searchAndResolveTracks(ytQuery, effectiveLang, maxItems = 18)
+          } else if (searchQuery.isNotBlank() && catalogTracks.size < 8) {
+            val ytSupplement = YouTubeMusicRepository.searchAndResolveTracks(searchQuery, effectiveLang, maxItems = 10)
+            (catalogTracks + ytSupplement).distinctBy { OriginalMusicCatalog.dedupeNormalizedKey(it.title, it.artist) }
+          } else {
+            catalogTracks
+          }
+        }.getOrDefault(catalogTracks)
 
       // 3. Eagerly pre-resolve the first 3 verified tracks so tapping play starts right away
-      val preResolved = YouTubeMusicRepository.preResolveTopTracks(combined, count = 3)
+      val preResolved =
+        if (combined.isNotEmpty()) {
+          runCatching { YouTubeMusicRepository.preResolveTopTracks(combined, count = 3) }.getOrDefault(combined)
+        } else {
+          emptyList()
+        }
 
+      val now = System.currentTimeMillis()
       val filtered =
         preResolved
           .filter {
@@ -416,10 +479,111 @@ class MmsRepository(
           .distinctBy { it.id }
 
       if (filtered.isNotEmpty()) {
-        dao.upsertTracks(filtered)
+        val mergedForRoom =
+          filtered.map { remote ->
+            val existing = dao.getTrackById(remote.id)
+            val resolvedUrl =
+              if (remote.mediaUri.startsWith("http")) remote.mediaUri else existing?.resolvedStreamUrl
+            val resolvedAt =
+              if (remote.mediaUri.startsWith("http")) now else (existing?.resolvedStreamAt ?: 0L)
+            if (existing != null) {
+              remote.copy(
+                isFavorite = existing.isFavorite,
+                lastPlayedAt = existing.lastPlayedAt,
+                playCount = existing.playCount,
+                lyrics = existing.lyrics ?: remote.lyrics,
+                cachedAt = now,
+                resolvedStreamUrl = resolvedUrl,
+                resolvedStreamAt = resolvedAt,
+              )
+            } else {
+              remote.copy(
+                cachedAt = now,
+                resolvedStreamUrl = resolvedUrl,
+                resolvedStreamAt = resolvedAt,
+              )
+            }
+          }
+
+        dao.upsertTracks(mergedForRoom)
+        dao.upsertCachedSearchQuery(
+          CachedSearchQueryEntity(
+            cacheKey = cacheKey,
+            category = category,
+            language = effectiveLang,
+            queryText = searchQuery.trim(),
+            resultCount = mergedForRoom.size,
+            cachedAt = now,
+          )
+        )
+        dao.deleteSearchCacheRefs(cacheKey)
+        dao.insertSearchCacheCrossRefs(
+          mergedForRoom.mapIndexed { idx, track ->
+            SearchCacheTrackCrossRef(
+              cacheKey = cacheKey,
+              trackId = track.id,
+              rankOrder = idx,
+              cachedAt = now,
+            )
+          }
+        )
+        return@withContext CachedMusicFetchResult(
+          tracks = mergedForRoom,
+          isFromCache = false,
+          cachedAtMs = now,
+        )
       }
-      filtered
+
+      // Offline / Network Fallback: retrieve matching search or catalog tracks directly from Room
+      val offlineFallback = readBestOfflineMusicCache(category, searchQuery, effectiveLang)
+      val meta = dao.getCachedSearchMeta(cacheKey)
+      CachedMusicFetchResult(
+        tracks = offlineFallback,
+        isFromCache = offlineFallback.isNotEmpty(),
+        cachedAtMs = meta?.cachedAt ?: offlineFallback.maxOfOrNull { it.cachedAt },
+      )
     }
+
+  private suspend fun readBestOfflineMusicCache(
+    category: String,
+    searchQuery: String,
+    languageFilter: String,
+  ): List<TrackEntity> {
+    val effectiveLang =
+      when {
+        !languageFilter.equals("All", ignoreCase = true) -> languageFilter
+        category in setOf("Bengali", "Hindi", "English", "Instrumental") -> category
+        else -> "All"
+      }
+    val exactKey = buildMusicCacheKey(category, searchQuery, effectiveLang)
+    val exactMatches = dao.getCachedSearchTracksSnapshot(exactKey)
+    if (exactMatches.isNotEmpty()) {
+      return exactMatches.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+    }
+
+    val cleanQuery = searchQuery.trim()
+    if (cleanQuery.isNotBlank()) {
+      val textMatches = dao.searchCachedSongsByText("%$cleanQuery%")
+      if (textMatches.isNotEmpty()) {
+        return textMatches.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+      }
+      return emptyList()
+    }
+
+    val catLangMatches = dao.getCachedSongsByCategoryOrLanguage(category, effectiveLang)
+    if (catLangMatches.isNotEmpty()) {
+      return catLangMatches.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+    }
+
+    return dao.getCachedOriginalTracksSnapshot(limit = 40)
+      .filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+  }
+
+  suspend fun fetchOnlineMusic(
+    category: String,
+    searchQuery: String = "",
+    languageFilter: String = "All",
+  ): List<TrackEntity> = fetchOnlineMusicWithCache(category, searchQuery, languageFilter).tracks
 
   suspend fun purgeExcludedBooks() =
     withContext(Dispatchers.IO) {

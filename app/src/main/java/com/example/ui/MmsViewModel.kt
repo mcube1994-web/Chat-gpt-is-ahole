@@ -14,6 +14,7 @@ import com.example.audio.ShuffleMode
 import com.example.audio.SpatialSoundMode
 import com.example.data.local.BookAnnotationEntity
 import com.example.data.local.BookEntity
+import com.example.data.local.CachedSearchQueryEntity
 import com.example.data.local.MmsDatabase
 import com.example.data.local.MmsPreferences
 import com.example.data.local.MmsSettings
@@ -77,6 +78,12 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
   val onlineTracksCached: StateFlow<List<TrackEntity>> =
     repository.onlineTracks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val cachedOnlineSongs: StateFlow<List<TrackEntity>> =
+    repository.cachedOnlineSongs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val recentMusicSearches: StateFlow<List<CachedSearchQueryEntity>> =
+    repository.recentSearchQueries.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
   val favoriteTracks: StateFlow<List<TrackEntity>> =
     repository.favoriteTracks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -108,6 +115,9 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
     PlayerManager(application, viewModelScope) { track ->
       viewModelScope.launch {
         repository.markTrackPlayed(track)
+        if (track.isOnline && track.mediaUri.startsWith("http")) {
+          repository.cacheResolvedStreamUrl(track.id, track.mediaUri)
+        }
         prefs.update { it.copy(lastTrackId = track.id) }
       }
     }
@@ -126,6 +136,9 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _onlineMusicResults = MutableStateFlow<List<TrackEntity>>(emptyList())
   val onlineMusicResults: StateFlow<List<TrackEntity>> = _onlineMusicResults.asStateFlow()
+
+  private val _isOnlineMusicFromCache = MutableStateFlow(false)
+  val isOnlineMusicFromCache: StateFlow<Boolean> = _isOnlineMusicFromCache.asStateFlow()
 
   private val _isLoadingOnlineMusic = MutableStateFlow(false)
   val isLoadingOnlineMusic: StateFlow<Boolean> = _isLoadingOnlineMusic.asStateFlow()
@@ -302,16 +315,35 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
       prefs.update { it.copy(onlineMusicLanguage = language) }
       _isLoadingOnlineMusic.value = true
       _onlineMusicError.value = null
-      runCatching { repository.fetchOnlineMusic(category, search, language) }
-        .onSuccess { list ->
-          _onlineMusicResults.value = list
-          if (list.isEmpty()) {
+
+      // Step 1: Display Room-cached song metadata / search results immediately (works offline!)
+      val instantCache = runCatching { repository.getCachedMusicInstant(category, search, language) }.getOrDefault(emptyList())
+      if (instantCache.isNotEmpty()) {
+        _onlineMusicResults.value = instantCache
+        _isOnlineMusicFromCache.value = true
+      }
+
+      // Step 2: Refresh from live Spotify-grade catalog and update Room cache, or retain offline cache
+      runCatching { repository.fetchOnlineMusicWithCache(category, search, language) }
+        .onSuccess { res ->
+          _onlineMusicResults.value = res.tracks
+          _isOnlineMusicFromCache.value = res.isFromCache
+          if (res.tracks.isEmpty()) {
             _onlineMusicError.value =
-              "No playable >= 1:00 streams matched '$category' ($language). Try YouTube Music Web button above or another query."
+              "No cached or online songs matched '$category' ($language). Connect to internet once to cache more."
+          } else {
+            _onlineMusicError.value = null
           }
         }
         .onFailure { err ->
-          _onlineMusicError.value = err.localizedMessage ?: "Network unavailable for online music."
+          if (instantCache.isNotEmpty()) {
+            _onlineMusicResults.value = instantCache
+            _isOnlineMusicFromCache.value = true
+            _onlineMusicError.value = null
+          } else {
+            _isOnlineMusicFromCache.value = false
+            _onlineMusicError.value = err.localizedMessage ?: "Offline and no cached songs matched yet."
+          }
         }
       _isLoadingOnlineMusic.value = false
     }
@@ -326,12 +358,25 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
     unifiedSearchJob?.cancel()
     unifiedSearchJob =
       viewModelScope.launch {
-        _unifiedOnlineSearch.value = _unifiedOnlineSearch.value.copy(query = q, isSearching = true)
+        val instantMusicCache = runCatching { repository.getCachedMusicInstant("YouTube Music", q, _onlineMusicLanguage.value) }.getOrDefault(emptyList())
+        val offlineInit =
+          offlineTracks.value.filter {
+            it.title.contains(q, ignoreCase = true) ||
+              it.artist.contains(q, ignoreCase = true) ||
+              it.album.contains(q, ignoreCase = true)
+          }
+        val initialCachedMusic = (offlineInit + instantMusicCache).distinctBy { it.id }
+        _unifiedOnlineSearch.value =
+          _unifiedOnlineSearch.value.copy(
+            query = q,
+            isSearching = true,
+            music = initialCachedMusic,
+          )
         coroutineScope {
           val musicDeferred = async {
             val online = runCatching {
-              repository.fetchOnlineMusic("YouTube Music", q, _onlineMusicLanguage.value)
-            }.getOrDefault(emptyList())
+              repository.fetchOnlineMusicWithCache("YouTube Music", q, _onlineMusicLanguage.value).tracks
+            }.getOrDefault(instantMusicCache)
             val offlineMatches =
               offlineTracks.value.filter {
                 it.title.contains(q, ignoreCase = true) ||

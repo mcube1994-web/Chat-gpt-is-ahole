@@ -33,6 +33,11 @@ data class EqBandInfo(
 
 data class EqualizerState(
   val isAttached: Boolean = false,
+  val attachedSessionId: Int = 0,
+  val hardwareHasControl: Boolean = false,
+  val hardwareEngineActive: Boolean = true,
+  val hardwareBands: List<EqBandInfo> = emptyList(),
+  val hardwarePresetNames: List<String> = emptyList(),
   val isSoftwareDspAlwaysOn: Boolean = true,
   val isEnabled: Boolean = true,
   val bands: List<EqBandInfo> = default10BandIsoEq(),
@@ -59,11 +64,12 @@ private fun default10BandIsoEq(): List<EqBandInfo> =
   }
 
 /**
- * Persistent Hybrid 10-Band Audio EQ & AI Output Engine:
- * - Always exposes 10 ISO octave bands (31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1k, 2k, 4k, 8k, 16k)
- *   processed continuously in-PCM inside PcmAnalyzerAudioProcessor (never stops after 2-3s).
- * - Hardware Android Equalizer/BassBoost/Virtualizer map smoothly to the closest bands & stay alive
- *   with a 1500ms watchdog + HAL control listeners.
+ * Media3 AudioSession Hardware Equalizer & 10-Band Hybrid Engine:
+ * - Binds directly to ExoPlayer's `audioSessionId` using Android's `Equalizer`, `BassBoost`,
+ *   `Virtualizer`, and `PresetReverb` APIs, exposing native hardware bands & device presets.
+ * - Includes built-in `'Bass Boost'`, `'Vocal Enhancer'`, `'Normal'`, `'AI Studio'`, `'Rock'`,
+ *   `'Pop'`, `'Jazz'`, `'Classical'`, `'Electronic'`, and `'Custom'` presets.
+ * - Keeps continuous in-PCM Biquad EQ synced as a zero-drop fallback/extension across all 10 ISO bands.
  */
 class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
   private var equalizer: Equalizer? = null
@@ -80,13 +86,13 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
 
   val builtInPresets = listOf(
     "Normal",
-    "AI Studio",
     "Bass Boost",
+    "Vocal Enhancer",
+    "AI Studio",
     "Rock",
     "Pop",
     "Jazz",
     "Classical",
-    "Vocal",
     "Electronic",
     "Custom",
   )
@@ -113,14 +119,15 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
     runCatching {
       val eq =
         Equalizer(0, audioSessionId).apply {
-          enabled = _state.value.isEnabled
+          enabled = _state.value.isEnabled && _state.value.hardwareEngineActive
           setControlStatusListener { _, controlGranted ->
+            _state.value = _state.value.copy(hardwareHasControl = controlGranted)
             if (controlGranted && _state.value.isEnabled) {
               applyCurrentSettingsToEffects()
             }
           }
           setEnableStatusListener { _, enabled ->
-            if (!enabled && _state.value.isEnabled) {
+            if (!enabled && _state.value.isEnabled && _state.value.hardwareEngineActive) {
               runCatching { this.enabled = true }
             }
           }
@@ -148,12 +155,31 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
       virtualizer = virt
       presetReverb = rev
 
-      // Preserve all 10 ISO software bands in UI/DSP so bands never collapse down to 5!
-      _state.value = _state.value.copy(isAttached = true)
+      val hwPresetCount = runCatching { eq.numberOfPresets.toInt().coerceAtLeast(0) }.getOrDefault(0)
+      val hwPresets =
+        (0 until hwPresetCount).mapNotNull { idx ->
+          runCatching { eq.getPresetName(idx.toShort()).toString() }.getOrNull()
+        }
+
+      _state.value =
+        _state.value.copy(
+          isAttached = true,
+          attachedSessionId = audioSessionId,
+          hardwareHasControl = runCatching { eq.hasControl() }.getOrDefault(true),
+          hardwarePresetNames = hwPresets,
+        )
       applyCurrentSettingsToEffects()
       startWatchdogLoop()
     }.onFailure {
-      _state.value = _state.value.copy(isAttached = false, isSoftwareDspAlwaysOn = true)
+      _state.value =
+        _state.value.copy(
+          isAttached = false,
+          attachedSessionId = audioSessionId,
+          hardwareHasControl = false,
+          hardwareBands = emptyList(),
+          hardwarePresetNames = emptyList(),
+          isSoftwareDspAlwaysOn = true,
+        )
       applyCurrentSettingsToEffects()
     }
   }
@@ -171,22 +197,39 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
 
   private fun ensureHardwareAliveAndApplied() {
     val s = _state.value
-    if (!s.isEnabled) return
+    if (!s.isEnabled || !s.hardwareEngineActive) return
     val eq = equalizer ?: return
-    val dropped = runCatching { !eq.enabled || !eq.hasControl() }.getOrDefault(true)
+    val hasCtrl = runCatching { eq.hasControl() }.getOrDefault(false)
+    val dropped = runCatching { !eq.enabled || !hasCtrl }.getOrDefault(true)
     if (dropped) {
       applyCurrentSettingsToEffects()
     }
   }
 
+  private fun readHardwareBandsSnapshot(eq: Equalizer): List<EqBandInfo> {
+    return runCatching {
+      val hwRange = eq.bandLevelRange
+      val hwMin = hwRange[0].toInt()
+      val hwMax = hwRange[1].toInt()
+      val hwCount = eq.numberOfBands.toInt().coerceAtLeast(0)
+      (0 until hwCount).map { i ->
+        val freqHz = (eq.getCenterFreq(i.toShort()) / 1000).coerceAtLeast(20)
+        val level = eq.getBandLevel(i.toShort()).toInt()
+        EqBandInfo(index = i, centerFreqHz = freqHz, levelMb = level, minMb = hwMin, maxMb = hwMax)
+      }
+    }.getOrDefault(emptyList())
+  }
+
   private fun applyCurrentSettingsToEffects() {
     val s = _state.value
     val is360Active = s.routingState.effectiveRouting == EffectiveAudioRouting.SURROUND_360
+    val hwActive = s.isAttached && s.hardwareEngineActive && equalizer != null
 
-    // 1. Always push all 10 ISO bands into continuous in-PCM Biquad DSP (never stops after 2-3s)
+    // Calibrate software biquad ratio when hardware Equalizer HAL is actively driving output
+    val swWeight = if (hwActive && s.hardwareHasControl) 0.45f else 1.0f
     val bandGainsDb = FloatArray(10) { idx ->
       val rawMb = s.bands.getOrNull(idx)?.levelMb ?: 0
-      rawMb / 100f
+      (rawMb / 100f) * swWeight
     }
     pcmProcessor.eqEnabled = s.isEnabled
     pcmProcessor.setBandGainsDb(bandGainsDb)
@@ -200,10 +243,10 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
     pcmProcessor.audioReactiveEqEnabled = s.isEnabled && s.audioReactiveEqEnabled
     pcmProcessor.effectiveRouting = s.routingState.effectiveRouting
 
-    // 2. Also map the 10 bands smoothly onto hardware Equalizer bands (subtle supplement)
+    // Push bands to attached Media3 AudioSession Hardware Equalizer
     equalizer?.let { eq ->
       runCatching {
-        eq.enabled = s.isEnabled
+        eq.enabled = s.isEnabled && s.hardwareEngineActive
         val hwRange = eq.bandLevelRange
         val hwMin = hwRange[0].toInt()
         val hwMax = hwRange[1].toInt()
@@ -211,10 +254,15 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
         for (i in 0 until hwCount) {
           val hwFreqHz = (eq.getCenterFreq(i.toShort()) / 1000).coerceAtLeast(20)
           val nearest = s.bands.minByOrNull { abs(it.centerFreqHz - hwFreqHz) }
-          // Apply gentle 35% hardware mirror so combined with 10-band in-PCM biquad it doesn't over-boost
-          val targetMb = ((nearest?.levelMb ?: 0) * 0.35f).roundToInt().coerceIn(hwMin, hwMax)
+          val targetMb = ((nearest?.levelMb ?: 0) * 0.75f).roundToInt().coerceIn(hwMin, hwMax)
           eq.setBandLevel(i.toShort(), targetMb.toShort())
         }
+        val snapshot = readHardwareBandsSnapshot(eq)
+        _state.value =
+          _state.value.copy(
+            hardwareBands = snapshot,
+            hardwareHasControl = runCatching { eq.hasControl() }.getOrDefault(false),
+          )
       }
     }
     bassBoost?.let { bb ->
@@ -250,6 +298,11 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
     applyCurrentSettingsToEffects()
   }
 
+  fun setHardwareEngineActive(active: Boolean) {
+    _state.value = _state.value.copy(hardwareEngineActive = active)
+    applyCurrentSettingsToEffects()
+  }
+
   fun setAiEnhance(enabled: Boolean, strength: Float = _state.value.aiEnhanceStrength) {
     _state.value =
       _state.value.copy(
@@ -274,15 +327,79 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
     applyCurrentSettingsToEffects()
   }
 
+  /**
+   * Adjusts an individual hardware `android.media.audiofx.Equalizer` frequency band directly
+   * and maps its gain smoothly onto nearby ISO bands.
+   */
+  fun setHardwareBandLevel(hwBandIndex: Int, levelMb: Int) {
+    val current = _state.value
+    val targetBand = current.hardwareBands.getOrNull(hwBandIndex) ?: return
+    val clamped = levelMb.coerceIn(targetBand.minMb, targetBand.maxMb)
+
+    equalizer?.let { eq ->
+      runCatching { eq.setBandLevel(hwBandIndex.toShort(), clamped.toShort()) }
+    }
+
+    // Mirror onto matching 10-band ISO neighborhood
+    val targetFreq = targetBand.centerFreqHz.coerceAtLeast(20)
+    val updatedIso =
+      current.bands.map { iso ->
+        val distRatio = abs(iso.centerFreqHz - targetFreq).toFloat() / maxOf(iso.centerFreqHz, targetFreq)
+        if (distRatio < 0.45f) {
+          iso.copy(levelMb = clamped.coerceIn(current.minLevelMb, current.maxLevelMb))
+        } else iso
+      }
+    val updatedHw =
+      current.hardwareBands.map { hb ->
+        if (hb.index == hwBandIndex) hb.copy(levelMb = clamped) else hb
+      }
+    _state.value = current.copy(bands = updatedIso, hardwareBands = updatedHw, selectedPreset = "Custom")
+    applyCurrentSettingsToEffects()
+  }
+
+  /**
+   * Applies an Android hardware system Equalizer preset by index when available on the device.
+   */
+  fun applyHardwareSystemPreset(hwPresetIndex: Int) {
+    val eq = equalizer ?: return
+    runCatching {
+      eq.usePreset(hwPresetIndex.toShort())
+      val snapshot = readHardwareBandsSnapshot(eq)
+      val presetName = eq.getPresetName(hwPresetIndex.toShort()).toString()
+      val mappedIso =
+        _state.value.bands.map { iso ->
+          val nearest = snapshot.minByOrNull { abs(it.centerFreqHz - iso.centerFreqHz) }
+          iso.copy(levelMb = (nearest?.levelMb ?: 0).coerceIn(_state.value.minLevelMb, _state.value.maxLevelMb))
+        }
+      _state.value =
+        _state.value.copy(
+          hardwareBands = snapshot,
+          bands = mappedIso,
+          selectedPreset = normalizePresetName(presetName),
+        )
+      applyCurrentSettingsToEffects()
+    }
+  }
+
   fun resetFlat() {
     applyPreset("Normal")
   }
 
+  fun normalizePresetName(rawPresetName: String): String {
+    return when {
+      rawPresetName.equals("Vocal", ignoreCase = true) -> "Vocal Enhancer"
+      rawPresetName.equals("Vocal Enhancer", ignoreCase = true) -> "Vocal Enhancer"
+      rawPresetName.equals("Bass Boost", ignoreCase = true) -> "Bass Boost"
+      else -> rawPresetName
+    }
+  }
+
   fun applyPreset(presetName: String, customCsv: String = "") {
+    val normalizedName = normalizePresetName(presetName)
     val current = _state.value
     val bands = current.bands
     if (bands.isEmpty()) {
-      _state.value = current.copy(selectedPreset = presetName)
+      _state.value = current.copy(selectedPreset = normalizedName)
       return
     }
     val minMb = current.minLevelMb.toFloat()
@@ -303,22 +420,21 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
     }
 
     val levels =
-      when (presetName) {
+      when (normalizedName) {
         "Normal" -> norm(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
         "AI Studio" -> norm(0.45f, 0.55f, 0.35f, 0.15f, 0.05f, 0.15f, 0.35f, 0.50f, 0.58f, 0.50f)
-        "Bass Boost" -> norm(0.90f, 0.85f, 0.65f, 0.35f, 0.10f, 0f, 0f, 0.05f, 0.10f, 0.12f)
+        "Bass Boost" -> norm(0.95f, 0.88f, 0.68f, 0.35f, 0.10f, 0f, 0f, 0.05f, 0.10f, 0.12f)
+        "Vocal Enhancer" -> norm(-0.45f, -0.35f, -0.15f, 0.25f, 0.65f, 0.85f, 0.80f, 0.50f, 0.20f, 0.05f)
         "Rock" -> norm(0.65f, 0.50f, 0.30f, -0.10f, -0.25f, -0.15f, 0.25f, 0.55f, 0.70f, 0.65f)
         "Pop" -> norm(-0.15f, -0.10f, 0.15f, 0.35f, 0.55f, 0.50f, 0.30f, 0.10f, -0.10f, -0.15f)
         "Jazz" -> norm(0.45f, 0.35f, 0.15f, 0.20f, -0.15f, -0.10f, 0.15f, 0.35f, 0.50f, 0.55f)
         "Classical" -> norm(0.50f, 0.40f, 0.25f, 0.10f, -0.10f, -0.05f, 0.15f, 0.35f, 0.50f, 0.60f)
-        "Vocal" -> norm(-0.40f, -0.30f, -0.10f, 0.20f, 0.55f, 0.75f, 0.65f, 0.40f, 0.15f, 0.05f)
         "Electronic" -> norm(0.85f, 0.75f, 0.45f, 0.05f, -0.20f, 0.05f, 0.35f, 0.55f, 0.75f, 0.80f)
         "Custom" -> {
           val parsed = customCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
           when {
             parsed.size == bands.size -> parsed
             parsed.size >= 2 -> {
-              // Interpolate legacy 5-band custom CSV cleanly onto 10 bands
               bands.indices.map { i ->
                 val pos = i.toFloat() / (bands.size - 1) * (parsed.size - 1)
                 val lo = pos.toInt().coerceIn(0, parsed.lastIndex)
@@ -333,8 +449,28 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
         else -> bands.map { it.levelMb }
       }
 
+    val tunedBassStrength =
+      when (normalizedName) {
+        "Bass Boost" -> maxOf(current.bassStrength, 760)
+        "Vocal Enhancer" -> minOf(current.bassStrength, 220)
+        "Normal" -> 0
+        else -> current.bassStrength
+      }
+    val tunedTreble =
+      when (normalizedName) {
+        "Vocal Enhancer" -> maxOf(current.trebleBoost, 0.18f)
+        "Normal" -> 0f
+        else -> current.trebleBoost
+      }
+
     val updated = bands.mapIndexed { idx, b -> b.copy(levelMb = levels.getOrElse(idx) { 0 }) }
-    _state.value = current.copy(bands = updated, selectedPreset = presetName)
+    _state.value =
+      current.copy(
+        bands = updated,
+        selectedPreset = normalizedName,
+        bassStrength = tunedBassStrength,
+        trebleBoost = tunedTreble,
+      )
     applyCurrentSettingsToEffects()
   }
 
@@ -386,5 +522,13 @@ class EqualizerController(private val pcmProcessor: PcmAnalyzerAudioProcessor) {
   fun releaseEffects() {
     releaseHardwareEffectsOnly()
     currentSessionId = 0
+    _state.value =
+      _state.value.copy(
+        isAttached = false,
+        attachedSessionId = 0,
+        hardwareHasControl = false,
+        hardwareBands = emptyList(),
+        hardwarePresetNames = emptyList(),
+      )
   }
 }

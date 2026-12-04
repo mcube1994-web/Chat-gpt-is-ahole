@@ -118,6 +118,88 @@ interface MmsDao {
   @Query("DELETE FROM tracks WHERE isOnline = 1 AND id NOT LIKE 'orig_%' AND id NOT LIKE 'json_%'")
   suspend fun purgeNonOriginalOnlineTracks()
 
+  @Query(
+    """
+    SELECT * FROM tracks
+    WHERE isOnline = 1 AND (id LIKE 'orig_%' OR id LIKE 'json_%')
+    ORDER BY cachedAt DESC, playCount DESC, title ASC
+    """
+  )
+  fun observeAllCachedOriginalTracks(): Flow<List<TrackEntity>>
+
+  @Query(
+    """
+    SELECT * FROM tracks
+    WHERE isOnline = 1 AND (id LIKE 'orig_%' OR id LIKE 'json_%')
+    ORDER BY cachedAt DESC, playCount DESC, title ASC
+    LIMIT :limit
+    """
+  )
+  suspend fun getCachedOriginalTracksSnapshot(limit: Int = 40): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT t.* FROM tracks t
+    INNER JOIN search_cache_tracks s ON t.id = s.trackId
+    WHERE s.cacheKey = :cacheKey
+    ORDER BY s.rankOrder ASC
+    """
+  )
+  fun observeCachedSearchTracks(cacheKey: String): Flow<List<TrackEntity>>
+
+  @Query(
+    """
+    SELECT t.* FROM tracks t
+    INNER JOIN search_cache_tracks s ON t.id = s.trackId
+    WHERE s.cacheKey = :cacheKey
+    ORDER BY s.rankOrder ASC
+    """
+  )
+  suspend fun getCachedSearchTracksSnapshot(cacheKey: String): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT * FROM tracks
+    WHERE (id LIKE 'orig_%' OR id LIKE 'json_%' OR isOnline = 0)
+      AND (title LIKE :queryPattern OR artist LIKE :queryPattern OR album LIKE :queryPattern OR category LIKE :queryPattern)
+    ORDER BY isFavorite DESC, playCount DESC, cachedAt DESC
+    LIMIT 40
+    """
+  )
+  suspend fun searchCachedSongsByText(queryPattern: String): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT * FROM tracks
+    WHERE isOnline = 1 AND (id LIKE 'orig_%' OR id LIKE 'json_%')
+      AND (
+        LOWER(category) = LOWER(:category)
+        OR LOWER(language) = LOWER(:language)
+      )
+    ORDER BY cachedAt DESC, playCount DESC, title ASC
+    LIMIT 40
+    """
+  )
+  suspend fun getCachedSongsByCategoryOrLanguage(category: String, language: String): List<TrackEntity>
+
+  @Query("SELECT * FROM cached_search_queries WHERE cacheKey = :cacheKey LIMIT 1")
+  suspend fun getCachedSearchMeta(cacheKey: String): CachedSearchQueryEntity?
+
+  @Query("SELECT * FROM cached_search_queries WHERE queryText != '' ORDER BY cachedAt DESC LIMIT 10")
+  fun observeRecentSearchQueries(): Flow<List<CachedSearchQueryEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertCachedSearchQuery(entry: CachedSearchQueryEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertSearchCacheCrossRefs(refs: List<SearchCacheTrackCrossRef>)
+
+  @Query("DELETE FROM search_cache_tracks WHERE cacheKey = :cacheKey")
+  suspend fun deleteSearchCacheRefs(cacheKey: String)
+
+  @Query("UPDATE tracks SET resolvedStreamUrl = :url, resolvedStreamAt = :timestamp WHERE id = :trackId")
+  suspend fun updateTrackResolvedStream(trackId: String, url: String, timestamp: Long = System.currentTimeMillis())
+
   @Query("DELETE FROM books WHERE id = :bookId")
   suspend fun deleteBookById(bookId: String)
 

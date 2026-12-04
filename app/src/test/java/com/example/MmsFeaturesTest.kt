@@ -634,4 +634,113 @@ class MmsFeaturesTest {
       )
     assertTrue(topicScore > randomScore)
   }
+
+  @Test
+  fun roomCachingLayer_storesSongMetadataAndSearchResultsOffline() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val db =
+      androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.MmsDatabase::class.java)
+        .allowMainThreadQueries()
+        .build()
+    try {
+      val dao = db.mmsDao()
+      val repo = com.example.data.remote.MmsRepository(context, dao)
+      val now = System.currentTimeMillis()
+
+      val fakeArchiveTrack =
+        com.example.data.local.TrackEntity(
+          id = "ia_fake_1",
+          title = "Old Archive Clip",
+          artist = "Archive",
+          album = "Old",
+          folder = "Online • Archive.org",
+          durationMs = 150_000L,
+          mediaUri = "https://archive.org/fake.mp3",
+          artworkUri = null,
+          isOnline = true,
+          category = "Trending",
+          language = "All",
+        )
+      val origTrack1 =
+        com.example.data.local.TrackEntity(
+          id = "orig_starboy",
+          title = "Starboy",
+          artist = "The Weeknd",
+          album = "Starboy",
+          folder = "Spotify Catalog • Official",
+          durationMs = 230_000L,
+          mediaUri = "mms://orig?title=Starboy&artist=The+Weeknd&durSec=230",
+          artworkUri = "https://cdn-images.dzcdn.net/images/cover/starboy.jpg",
+          isOnline = true,
+          category = "Trending",
+          language = "English",
+          cachedAt = now,
+        )
+      val origTrack2 =
+        com.example.data.local.TrackEntity(
+          id = "orig_tum_hi_ho",
+          title = "Tum Hi Ho",
+          artist = "Arijit Singh",
+          album = "Aashiqui 2",
+          folder = "Spotify Catalog • Official",
+          durationMs = 262_000L,
+          mediaUri = "mms://orig?title=Tum+Hi+Ho&artist=Arijit+Singh&durSec=262",
+          artworkUri = "https://is1-ssl.mzstatic.com/image/thumb/aashiqui2.jpg",
+          isOnline = true,
+          category = "Hindi",
+          language = "Hindi",
+          cachedAt = now,
+        )
+
+      kotlinx.coroutines.runBlocking {
+        dao.upsertTracks(listOf(fakeArchiveTrack, origTrack1, origTrack2))
+        dao.purgeNonOriginalOnlineTracks()
+
+        // Legacy fake ia_* track is purged; only orig_* songs remain
+        val cachedPool = dao.getCachedOriginalTracksSnapshot()
+        assertEquals(2, cachedPool.size)
+        assertFalse(cachedPool.any { it.id == "ia_fake_1" })
+
+        // Cache an exact ranked search result in Room
+        val searchKey = repo.buildMusicCacheKey("YouTube Music", "Arijit", "Hindi")
+        dao.upsertCachedSearchQuery(
+          com.example.data.local.CachedSearchQueryEntity(
+            cacheKey = searchKey,
+            category = "YouTube Music",
+            language = "Hindi",
+            queryText = "Arijit",
+            resultCount = 1,
+            cachedAt = now,
+          )
+        )
+        dao.insertSearchCacheCrossRefs(
+          listOf(
+            com.example.data.local.SearchCacheTrackCrossRef(
+              cacheKey = searchKey,
+              trackId = origTrack2.id,
+              rankOrder = 0,
+              cachedAt = now,
+            )
+          )
+        )
+
+        // Instant offline cache lookup works with zero network
+        val cachedSearch = repo.getCachedMusicInstant("YouTube Music", "Arijit", "Hindi")
+        assertEquals(1, cachedSearch.size)
+        assertEquals("Tum Hi Ho", cachedSearch[0].title)
+
+        // Uncached text search query offline matches stored TrackEntity metadata
+        val offlineTextSearch = repo.getCachedMusicInstant("Trending", "Weeknd", "All")
+        assertEquals(1, offlineTextSearch.size)
+        assertEquals("Starboy", offlineTextSearch[0].title)
+
+        // Resolved stream URL persists in Room
+        repo.cacheResolvedStreamUrl(origTrack1.id, "https://audio.example/starboy.m4a")
+        val updated = dao.getTrackById(origTrack1.id)
+        assertEquals("https://audio.example/starboy.m4a", updated?.resolvedStreamUrl)
+      }
+    } finally {
+      db.close()
+    }
+  }
 }

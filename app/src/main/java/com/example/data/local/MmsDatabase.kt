@@ -11,11 +11,13 @@ import androidx.room.RoomDatabase
       TrackEntity::class,
       PlaylistEntity::class,
       PlaylistTrackCrossRef::class,
+      CachedSearchQueryEntity::class,
+      SearchCacheTrackCrossRef::class,
       BookEntity::class,
       BookAnnotationEntity::class,
       VideoEntity::class,
     ],
-  version = 2,
+  version = 3,
   exportSchema = false,
 )
 abstract class MmsDatabase : RoomDatabase() {

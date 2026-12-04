@@ -81,6 +81,12 @@ object YouTubeMusicRepository {
       val spec = OriginalMusicCatalog.parseLazyResolveUri(track.mediaUri) ?: return@withContext track
       val cacheKey = OriginalMusicCatalog.dedupeNormalizedKey(spec.title, spec.artist)
       val now = System.currentTimeMillis()
+      val roomStream = track.resolvedStreamUrl
+      if (!roomStream.isNullOrBlank() && roomStream.startsWith("http") &&
+        now - track.resolvedStreamAt < 3L * 3_600_000L
+      ) {
+        return@withContext track.copy(mediaUri = roomStream)
+      }
       streamCache[cacheKey]?.let { cached ->
         if (cached.expiresAtMs > now && cached.url.startsWith("http")) {
           return@withContext track.copy(mediaUri = cached.url)
