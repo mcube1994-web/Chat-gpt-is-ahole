@@ -95,8 +95,13 @@ fun MmsAppRoot(vm: MmsViewModel) {
   val offlineTracks by vm.offlineTracks.collectAsStateWithLifecycle()
   val onlineMusicResults by vm.onlineMusicResults.collectAsStateWithLifecycle()
   val onlineMusicCategory by vm.onlineMusicCategory.collectAsStateWithLifecycle()
+  val onlineMusicLanguage by vm.onlineMusicLanguage.collectAsStateWithLifecycle()
+  val onlineMusicSearchQuery by vm.onlineMusicSearchQuery.collectAsStateWithLifecycle()
   val isLoadingOnlineMusic by vm.isLoadingOnlineMusic.collectAsStateWithLifecycle()
   val onlineMusicError by vm.onlineMusicError.collectAsStateWithLifecycle()
+  val offlineVideos by vm.offlineVideos.collectAsStateWithLifecycle()
+  val onlineVideos by vm.onlineVideos.collectAsStateWithLifecycle()
+  val isLoadingOnlineVideos by vm.isLoadingOnlineVideos.collectAsStateWithLifecycle()
   val favoriteTracks by vm.favoriteTracks.collectAsStateWithLifecycle()
   val recentlyPlayed by vm.recentlyPlayedTracks.collectAsStateWithLifecycle()
   val playlists by vm.playlists.collectAsStateWithLifecycle()
@@ -116,10 +121,32 @@ fun MmsAppRoot(vm: MmsViewModel) {
   val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
   val handsFreeTouchLocked by vm.handsFreeTouchLocked.collectAsStateWithLifecycle()
   val handsFreeAutoAnnounce by vm.handsFreeAutoAnnounce.collectAsStateWithLifecycle()
+  val locationLocalHour by vm.locationLocalHour.collectAsStateWithLifecycle()
+  val aiSuggestedTracks by vm.aiSuggestedTracks.collectAsStateWithLifecycle()
+  val unifiedSearch by vm.unifiedOnlineSearch.collectAsStateWithLifecycle()
+  var pendingMovieToPlay by remember { mutableStateOf<com.example.data.local.VideoEntity?>(null) }
 
   // Request POST_NOTIFICATIONS on Android 13+ for foreground playback & Story Voice notifications
   val notifLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+  val locationPermLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        vm.syncLiveLocationWeather(userInitiated = true)
+      } else {
+        vm.updateSettings { it.copy(liveLocationWeatherEnabled = false) }
+        vm.showMessage("Location declined — using device time & manual weather")
+      }
+    }
+
+  fun requestLiveLocationSync() {
+    if (com.example.data.remote.LocationWeatherRepository.hasLocationPermission(context)) {
+      vm.syncLiveLocationWeather(userInitiated = true)
+    } else {
+      locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+  }
+
   LaunchedEffect(Unit) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -147,9 +174,21 @@ fun MmsAppRoot(vm: MmsViewModel) {
     }
   }
 
+  // Refresh real weather & location local hour automatically every 30 min if coarse location is granted
+  LaunchedEffect(settings.liveLocationWeatherEnabled, settings.autoScenicByTimeWeather) {
+    if (!settings.liveLocationWeatherEnabled || !settings.autoScenicByTimeWeather) return@LaunchedEffect
+    while (true) {
+      if (com.example.data.remote.LocationWeatherRepository.hasLocationPermission(context)) {
+        vm.syncLiveLocationWeather(userInitiated = false)
+      }
+      delay(30 * 60_000L)
+    }
+  }
+
+  val effectiveHour = locationLocalHour ?: currentHour
   val activeScenicIndex =
     if (settings.autoScenicByTimeWeather) {
-      resolveAutoScenicIndex(settings.weatherCondition, currentHour)
+      resolveAutoScenicIndex(settings.weatherCondition, effectiveHour)
     } else {
       settings.scenicBackgroundIndex
     }
@@ -161,7 +200,7 @@ fun MmsAppRoot(vm: MmsViewModel) {
       currentRoute == MmsRoute.HANDS_FREE.name
 
   fun cycleWeatherMode() {
-    val modes = listOf("Clear", "Rainy", "Storm", "Snow", "Cloudy", "Windy")
+    val modes = listOf("Clear", "Hot", "Cold", "Rainy", "Storm", "Snow", "Cloudy", "Windy")
     val nextIdx = (modes.indexOfFirst { it.equals(settings.weatherCondition, true) } + 1) % modes.size
     vm.updateSettings { it.copy(autoScenicByTimeWeather = true, weatherCondition = modes[nextIdx]) }
   }
@@ -204,7 +243,7 @@ fun MmsAppRoot(vm: MmsViewModel) {
         Box(
           modifier =
             Modifier.fillMaxSize()
-              .background(MaterialTheme.colorScheme.background.copy(alpha = 0.56f))
+              .background(MaterialTheme.colorScheme.background.copy(alpha = 0.44f))
         )
       }
 
@@ -262,14 +301,31 @@ fun MmsAppRoot(vm: MmsViewModel) {
               settings = settings,
               activeScenicIndex = activeScenicIndex,
               recentlyPlayed = recentlyPlayed,
+              aiSuggestedTracks = aiSuggestedTracks,
               trendingMusic = onlineMusicResults,
               offlineTracks = offlineTracks,
               recentlyReadBooks = recentlyReadBooks,
               recommendedBooks = onlineBooksResults,
               audiobooks = audiobookResults,
+              unifiedSearch = unifiedSearch,
               onNavigate = { navigateTo(it) },
               onPlayTracks = { list, idx ->
                 vm.playTrackList(list, idx)
+                navigateTo(MmsRoute.NOW_PLAYING)
+              },
+              onPlayAiMix = { idx ->
+                vm.playAiSuggestedMix(idx)
+                navigateTo(MmsRoute.NOW_PLAYING)
+              },
+              onSelectShuffleMode = { mode -> vm.setShuffleMode(mode) },
+              onUnifiedSearch = { q -> vm.searchAllOnline(q) },
+              onClearUnifiedSearch = { vm.clearUnifiedSearch() },
+              onPlayMovie = { vid ->
+                pendingMovieToPlay = vid
+                navigateTo(MmsRoute.MOVIES)
+              },
+              onPlayAudiobook = { ab ->
+                vm.playAudiobook(ab)
                 navigateTo(MmsRoute.NOW_PLAYING)
               },
               onOpenBook = { book ->
@@ -278,6 +334,7 @@ fun MmsAppRoot(vm: MmsViewModel) {
                 }
               },
               onCycleWeather = { cycleWeatherMode() },
+              onSyncLocationWeather = { requestLiveLocationSync() },
               onSelectScenic = { idx ->
                 vm.updateSettings { it.copy(autoScenicByTimeWeather = false, scenicBackgroundIndex = idx) }
               },
@@ -285,6 +342,10 @@ fun MmsAppRoot(vm: MmsViewModel) {
                 vm.playFromJson(json, forceHandsFree) { navigateTo(MmsRoute.HANDS_FREE) }
               },
               onOpenJuno = { showJunoSheet = true },
+              onSearchOnlineMusic = { query ->
+                vm.loadOnlineMusic("YouTube Music", query)
+                navigateTo(MmsRoute.ONLINE_MUSIC)
+              },
             )
           }
 
@@ -293,15 +354,18 @@ fun MmsAppRoot(vm: MmsViewModel) {
               playbackState = playbackState,
               fftSnapshot = fftSnapshot,
               playlists = playlists,
+              aiSuggestedTracks = aiSuggestedTracks,
               onBack = { navController.popBackStack() },
               onTogglePlayPause = { vm.playerManager.togglePlayPause() },
               onNext = { vm.playerManager.next() },
               onPrevious = { vm.playerManager.previous() },
               onSeekTo = { vm.playerManager.seekTo(it) },
               onToggleShuffle = { vm.playerManager.toggleShuffle() },
+              onSelectShuffleMode = { mode -> vm.setShuffleMode(mode) },
               onCycleRepeat = { vm.playerManager.cycleRepeatMode() },
               onToggleFavorite = { vm.toggleFavorite(it) },
               onPlayQueueIndex = { idx -> vm.playTrackList(playbackState.queue, idx) },
+              onPlaySuggestedTrack = { list, idx -> vm.playTrackList(list, idx) },
               onAddTrackToPlaylist = { pid, pname, t -> vm.addTrackToPlaylist(pid, pname, t) },
               onCreatePlaylistAndAdd = { name, t -> vm.createPlaylistAndAdd(name, t) },
               onOpenVisualizer = { navigateTo(MmsRoute.VISUALIZER) },
@@ -360,6 +424,7 @@ fun MmsAppRoot(vm: MmsViewModel) {
             EqualizerScreen(
               eqState = eqState,
               settings = settings,
+              fftSnapshot = fftSnapshot,
               onBack = { navController.popBackStack() },
               onSaveCustomPreset = { vm.saveCustomEqPreset() },
               onSelectSpatialMode = { vm.applySpatialMode(it) },
@@ -370,16 +435,21 @@ fun MmsAppRoot(vm: MmsViewModel) {
           composable(MmsRoute.ONLINE_MUSIC.name) {
             OnlineMusicScreen(
               selectedCategory = onlineMusicCategory,
+              selectedLanguage = onlineMusicLanguage,
+              initialSearchQuery = onlineMusicSearchQuery,
               tracks = onlineMusicResults,
               playlists = playlists,
+              aiSuggestedTracks = aiSuggestedTracks,
+              shuffleMode = playbackState.shuffleMode,
               isLoading = isLoadingOnlineMusic,
               errorMessage = onlineMusicError,
               onBack = { navController.popBackStack() },
-              onSelectCategory = { cat, search -> vm.loadOnlineMusic(cat, search) },
+              onSelectCategory = { cat, search, lang -> vm.loadOnlineMusic(cat, search, lang) },
               onPlayTracks = { list, idx ->
                 vm.playTrackList(list, idx)
                 navigateTo(MmsRoute.NOW_PLAYING)
               },
+              onSelectShuffleMode = { mode -> vm.setShuffleMode(mode) },
               onAddTrackToPlaylist = { pid, pname, t -> vm.addTrackToPlaylist(pid, pname, t) },
               onCreatePlaylistAndAdd = { name, t -> vm.createPlaylistAndAdd(name, t) },
               onPlayJson = { json, forceHandsFree ->
@@ -406,7 +476,22 @@ fun MmsAppRoot(vm: MmsViewModel) {
           }
 
           composable(MmsRoute.MOVIES.name) {
-            MoviesScreen(onBack = { navController.popBackStack() })
+            MoviesScreen(
+              offlineVideos = offlineVideos,
+              onlineVideos = onlineVideos,
+              isLoadingOnline = isLoadingOnlineVideos,
+              initialVideoToPlay = pendingMovieToPlay,
+              onConsumeInitialVideo = { pendingMovieToPlay = null },
+              onScanVideoFolder = { vm.scanVideoFolderTree(it) },
+              onImportVideoFiles = { vm.importVideoFiles(it) },
+              onSearchOnlineMovies = { q -> vm.loadOnlineMovies(q) },
+              onPlayDirectUrl = { title, url, onReady -> vm.playDirectVideoUrl(title, url, onReady) },
+              onSaveVideoProgress = { vidId, pos -> vm.saveVideoProgress(vidId, pos) },
+              onAttachVideoSubtitle = { vidId, sub -> vm.saveVideoSubtitle(vidId, sub) },
+              onDeleteVideo = { vidId -> vm.deleteVideo(vidId) },
+              onOpenEqualizer = { navigateTo(MmsRoute.EQUALIZER) },
+              onBack = { navController.popBackStack() },
+            )
           }
 
           composable(MmsRoute.EBOOKS.name) {
@@ -508,6 +593,7 @@ fun MmsAppRoot(vm: MmsViewModel) {
               storageUsedMb = storageMb,
               onBack = { navController.popBackStack() },
               onUpdateSettings = { vm.updateSettings(it) },
+              onSyncLocationWeather = { requestLiveLocationSync() },
               onScanFolder = { vm.scanAudioFolderTree(it) },
               onOpenEqualizer = { navigateTo(MmsRoute.EQUALIZER) },
             )

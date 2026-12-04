@@ -24,6 +24,39 @@ data class FftSnapshot(
   val isPlayingAudio: Boolean = false,
   val frameId: Long = 0L,
 ) {
+  /**
+   * Maps the 64 log-spaced FFT bins (28Hz..16.5kHz) cleanly onto the 10 ISO EQ frequencies
+   * (31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1k, 2k, 4k, 8k, 16k) for audio-reactive 10-band EQ.
+   */
+  fun tenBandLevels(): FloatArray {
+    if (spectrum.isEmpty()) return FloatArray(10)
+    val ranges = arrayOf(
+      0..3,    // 31 Hz
+      4..7,    // 62 Hz
+      8..12,   // 125 Hz
+      13..18,  // 250 Hz
+      19..24,  // 500 Hz
+      25..31,  // 1 kHz
+      32..39,  // 2 kHz
+      40..47,  // 4 kHz
+      48..55,  // 8 kHz
+      56..63,  // 16 kHz
+    )
+    return FloatArray(10) { idx ->
+      val r = ranges[idx]
+      var peak = 0f
+      var sum = 0f
+      var cnt = 0
+      for (b in r.first..min(r.last, spectrum.lastIndex)) {
+        val v = spectrum[b]
+        if (v > peak) peak = v
+        sum += v
+        cnt++
+      }
+      if (cnt == 0) 0f else ((peak * 0.65f + (sum / cnt) * 0.35f)).coerceIn(0f, 1f)
+    }
+  }
+
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (other !is FftSnapshot) return false
@@ -112,7 +145,7 @@ class FftEngine(private val fftSize: Int = 2048) {
       prevMagnitudes[i] = scaled
     }
 
-    // Map FFT bins logarithmically into 64 bands across 25Hz .. Nyquist
+    // Map FFT bins logarithmically into 64 bands across 28Hz .. 16.5kHz with fractional interpolation + pink-noise tilt
     val nyquist = (sampleRateHz.coerceAtLeast(16000)) / 2f
     val minFreq = 28f
     val maxFreq = min(16500f, nyquist)
@@ -120,23 +153,38 @@ class FftEngine(private val fftSize: Int = 2048) {
     for (band in 0 until 64) {
       val fStart = minFreq * (maxFreq / minFreq).pow(band / 64f)
       val fEnd = minFreq * (maxFreq / minFreq).pow((band + 1) / 64f)
+      val fCenter = (fStart + fEnd) * 0.5f
+      val exactBin = ((fCenter / nyquist) * half).coerceIn(1f, (half - 2).toFloat())
       val binStart = ((fStart / nyquist) * half).toInt().coerceIn(1, half - 1)
       val binEnd = ((fEnd / nyquist) * half).toInt().coerceIn(binStart, half - 1)
-      var peak = 0f
-      var sum = 0f
-      for (b in binStart..binEnd) {
-        val v = magnitudes[b]
-        if (v > peak) peak = v
-        sum += v
-      }
-      val avg = sum / (binEnd - binStart + 1)
-      val rawBand = (peak * 0.65f + avg * 0.35f).coerceIn(0f, 1f)
-      // Fast attack, smooth release
+
+      val rawMag =
+        if (binEnd <= binStart) {
+          val lo = exactBin.toInt().coerceIn(1, half - 2)
+          val frac = exactBin - lo
+          magnitudes[lo] * (1f - frac) + magnitudes[lo + 1] * frac
+        } else {
+          var peak = 0f
+          var sum = 0f
+          for (b in binStart..binEnd) {
+            val v = magnitudes[b]
+            if (v > peak) peak = v
+            sum += v
+          }
+          val avg = sum / (binEnd - binStart + 1)
+          peak * 0.68f + avg * 0.32f
+        }
+
+      // Perceptual pink-noise (+3dB/oct) tilt compensation so mids/treble sparkle alongside kick bass
+      val tiltGain = 0.78f + (band / 63f) * 1.12f
+      val rawBand = (rawMag * tiltGain).coerceIn(0f, 1f)
+
+      // Snappy Vizz.fm transient attack, silky logarithmic decay
       val smoothed =
         if (rawBand > smoothSpectrum[band]) {
-          smoothSpectrum[band] * 0.3f + rawBand * 0.7f
+          smoothSpectrum[band] * 0.18f + rawBand * 0.82f
         } else {
-          smoothSpectrum[band] * 0.78f + rawBand * 0.22f
+          smoothSpectrum[band] * 0.76f + rawBand * 0.24f
         }
       smoothSpectrum[band] = smoothed
       spectrum[band] = smoothed

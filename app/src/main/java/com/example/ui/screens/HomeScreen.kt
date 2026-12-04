@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Code
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,13 +69,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.audio.ShuffleMode
 import com.example.data.local.BookEntity
 import com.example.data.local.MmsSettings
 import com.example.data.local.TrackEntity
+import com.example.data.local.VideoEntity
+import com.example.ui.UnifiedOnlineSearchState
 import com.example.ui.components.JsonPlayDialog
 import com.example.ui.components.MmsRoute
 import com.example.ui.components.SCENIC_SCENES
@@ -83,25 +95,35 @@ fun HomeScreen(
   settings: MmsSettings,
   activeScenicIndex: Int,
   recentlyPlayed: List<TrackEntity>,
+  aiSuggestedTracks: List<TrackEntity> = emptyList(),
   trendingMusic: List<TrackEntity>,
   offlineTracks: List<TrackEntity>,
   recentlyReadBooks: List<BookEntity>,
   recommendedBooks: List<BookEntity>,
   audiobooks: List<BookEntity>,
+  unifiedSearch: UnifiedOnlineSearchState = UnifiedOnlineSearchState(),
   onNavigate: (MmsRoute) -> Unit,
   onPlayTracks: (List<TrackEntity>, Int) -> Unit,
+  onPlayAiMix: (Int) -> Unit = {},
+  onSelectShuffleMode: (ShuffleMode) -> Unit = {},
+  onUnifiedSearch: (String) -> Unit = {},
+  onClearUnifiedSearch: () -> Unit = {},
+  onPlayMovie: (VideoEntity) -> Unit = {},
+  onPlayAudiobook: (BookEntity) -> Unit = {},
   onOpenBook: (BookEntity) -> Unit,
   onCycleWeather: () -> Unit,
+  onSyncLocationWeather: () -> Unit = {},
   onSelectScenic: (Int) -> Unit,
   onPlayJson: (String, Boolean) -> String? = { _, _ -> null },
   onOpenJuno: () -> Unit = {},
+  onSearchOnlineMusic: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showSearchDialog by remember { mutableStateOf(false) }
   var showInfoDialog by remember { mutableStateOf(false) }
   var showScenicPicker by remember { mutableStateOf(false) }
   var showJsonDialog by remember { mutableStateOf(false) }
-  var searchQuery by remember { mutableStateOf("") }
+  var searchQuery by remember { mutableStateOf(unifiedSearch.query) }
 
   val currentScene = SCENIC_SCENES.getOrElse(activeScenicIndex) { SCENIC_SCENES.first() }
 
@@ -157,6 +179,68 @@ fun HomeScreen(
       }
     }
 
+    // 1B. Single Unified All-Online Search Bar (Music, Movies, eBooks & Audiobooks)
+    item {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        OutlinedTextField(
+          value = searchQuery,
+          onValueChange = { searchQuery = it },
+          placeholder = { Text("Search all online: Music, Movies, Books & Audio...") },
+          leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+          trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              if (searchQuery.isNotBlank() || unifiedSearch.query.isNotBlank()) {
+                IconButton(
+                  onClick = {
+                    searchQuery = ""
+                    onClearUnifiedSearch()
+                  },
+                ) {
+                  Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                }
+              }
+              TextButton(
+                onClick = {
+                  val q = searchQuery.trim()
+                  if (q.isNotBlank()) onUnifiedSearch(q)
+                },
+                modifier = Modifier.testTag("unified_online_search_go"),
+              ) { Text("Search") }
+            }
+          },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+          keyboardActions =
+            KeyboardActions(
+              onSearch = {
+                val q = searchQuery.trim()
+                if (q.isNotBlank()) onUnifiedSearch(q)
+              }
+            ),
+          shape = RoundedCornerShape(18.dp),
+          modifier = Modifier.fillMaxWidth().testTag("unified_online_search_input"),
+        )
+
+        if (unifiedSearch.query.isNotBlank()) {
+          UnifiedOnlineSearchResultsCard(
+            state = unifiedSearch,
+            onClear = {
+              searchQuery = ""
+              onClearUnifiedSearch()
+            },
+            onPlayMusic = onPlayTracks,
+            onOpenAllOnlineMusic = { onSearchOnlineMusic(unifiedSearch.query) },
+            onPlayMovie = onPlayMovie,
+            onOpenBook = onOpenBook,
+            onPlayAudiobook = onPlayAudiobook,
+          )
+        }
+      }
+    }
+
     // 2. Active Animated Scenic Environment Banner + Live 15-GIF Strip
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -191,7 +275,8 @@ fun HomeScreen(
               Text(
                 text =
                   if (settings.autoScenicByTimeWeather) {
-                    "${resolveTimeOfDayPeriod()} • ${settings.weatherCondition} • Auto GIF"
+                    val cityPart = settings.locationCityLabel.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
+                    "${resolveTimeOfDayPeriod()} • ${settings.weatherCondition}$cityPart"
                   } else {
                     "Manual GIF Backdrop • Tap for all 15"
                   },
@@ -201,6 +286,18 @@ fun HomeScreen(
                 overflow = TextOverflow.Ellipsis,
               )
             }
+            IconButton(
+              onClick = onSyncLocationWeather,
+              modifier = Modifier.size(36.dp).testTag("home_location_weather_btn"),
+            ) {
+              Icon(
+                Icons.Rounded.MyLocation,
+                contentDescription = "Sync weather & time by location",
+                tint = if (settings.locationCityLabel.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+            Spacer(Modifier.width(4.dp))
             FilterChip(
               selected = settings.autoScenicByTimeWeather,
               onClick = onCycleWeather,
@@ -358,6 +455,84 @@ fun HomeScreen(
       }
     }
 
+    // 4B. AI Picks • Songs You Love + Dual Shuffle Mix
+    if (aiSuggestedTracks.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Songs You Love • AI Picks", style = MaterialTheme.typography.titleLarge)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              FilterChip(
+                selected = false,
+                onClick = {
+                  onSelectShuffleMode(ShuffleMode.NORMAL)
+                  onPlayTracks(aiSuggestedTracks, 0)
+                },
+                leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                label = { Text("Normal", style = MaterialTheme.typography.labelSmall) },
+              )
+              FilterChip(
+                selected = true,
+                onClick = { onPlayAiMix(0) },
+                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                label = { Text("AI Mix", style = MaterialTheme.typography.labelSmall) },
+              )
+            }
+          }
+          LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            itemsIndexed(aiSuggestedTracks.take(12)) { idx, track ->
+              Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                modifier =
+                  Modifier.width(152.dp)
+                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .clickable { onPlayAiMix(idx) },
+              ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                  Box(
+                    modifier = Modifier.fillMaxWidth().height(112.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (track.artworkUri != null) {
+                      AsyncImage(
+                        model = track.artworkUri,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                      )
+                    } else {
+                      Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Surface(
+                      shape = CircleShape,
+                      color = Color(0xFF06B6D4),
+                      modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(30.dp),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play AI Pick", tint = Color.White, modifier = Modifier.size(18.dp))
+                      }
+                    }
+                  }
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
     // 5. Recently Played
     if (recentlyPlayed.isNotEmpty()) {
       item {
@@ -436,10 +611,34 @@ fun HomeScreen(
           OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            label = { Text("Songs, artists, books...") },
+            label = { Text("Search any song (e.g. Billie Jean) or book...") },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+              onSearch = {
+                val q = searchQuery.trim().ifBlank { "Billie Jean" }
+                showSearchDialog = false
+                onUnifiedSearch(q)
+              }
+            ),
+            modifier = Modifier.fillMaxWidth().testTag("home_search_input"),
           )
+          Button(
+            onClick = {
+              val q = searchQuery.trim().ifBlank { "Billie Jean" }
+              showSearchDialog = false
+              onUnifiedSearch(q)
+            },
+            modifier = Modifier.fillMaxWidth().testTag("home_search_online_ytm_btn"),
+          ) {
+            Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+              "Search All Online for \"${searchQuery.trim().ifBlank { "Billie Jean" }}\"",
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
           if (matchedTracks.isNotEmpty()) {
             Text("Music", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             matchedTracks.forEachIndexed { idx, t ->
@@ -723,6 +922,140 @@ private fun BookShelf(
             Text(book.author, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun UnifiedOnlineSearchResultsCard(
+  state: UnifiedOnlineSearchState,
+  onClear: () -> Unit,
+  onPlayMusic: (List<TrackEntity>, Int) -> Unit,
+  onOpenAllOnlineMusic: () -> Unit,
+  onPlayMovie: (VideoEntity) -> Unit,
+  onOpenBook: (BookEntity) -> Unit,
+  onPlayAudiobook: (BookEntity) -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(20.dp),
+    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+    modifier =
+      Modifier.fillMaxWidth()
+        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+        .testTag("unified_online_search_results"),
+  ) {
+    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = if (state.isSearching) "Searching all online sources..." else "${state.totalCount} results for \"${state.query}\"",
+            style = MaterialTheme.typography.titleMedium,
+          )
+          Text(
+            text = "YouTube Music • Audius • Archive Movies • eBooks • Audiobooks",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        if (state.isSearching) {
+          CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else {
+          TextButton(onClick = onClear) { Text("Clear") }
+        }
+      }
+
+      if (state.music.isNotEmpty()) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Online & Library Music (${state.music.size})", style = MaterialTheme.typography.labelLarge, color = Color(0xFF06B6D4))
+          TextButton(onClick = onOpenAllOnlineMusic) { Text("Full Music View") }
+        }
+        state.music.take(5).forEachIndexed { idx, track ->
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onPlayMusic(state.music, idx) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color(0xFF06B6D4), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(track.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text("${track.artist} • ${track.language}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = MaterialTheme.colorScheme.primary)
+          }
+        }
+      }
+
+      if (state.movies.isNotEmpty()) {
+        Text("Movies & Videos (${state.movies.size})", style = MaterialTheme.typography.labelLarge, color = Color(0xFFF43F5E))
+        state.movies.take(4).forEach { vid ->
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onPlayMovie(vid) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(Icons.Rounded.Movie, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(vid.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Watch", tint = Color(0xFFF43F5E))
+          }
+        }
+      }
+
+      if (state.books.isNotEmpty()) {
+        Text("eBooks (${state.books.size})", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981))
+        state.books.take(4).forEach { book ->
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onOpenBook(book) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(Icons.Rounded.AutoStories, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("${book.title} — ${book.author}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+      }
+
+      if (state.audiobooks.isNotEmpty()) {
+        Text("Audiobooks (${state.audiobooks.size})", style = MaterialTheme.typography.labelLarge, color = Color(0xFFF59E0B))
+        state.audiobooks.take(4).forEach { ab ->
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onPlayAudiobook(ab) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(Icons.Rounded.Headphones, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("${ab.title} — ${ab.author}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+      }
+
+      if (!state.isSearching && state.totalCount == 0) {
+        Text(
+          "No matches found right now. Try another title or tap Full Music View to open YouTube Music Web.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = onOpenAllOnlineMusic) { Text("Search in YouTube Music Web") }
       }
     }
   }

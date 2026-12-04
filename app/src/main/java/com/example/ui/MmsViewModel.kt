@@ -6,8 +6,11 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AiAudioRoutingMonitor
+import com.example.audio.AiMusicCurator
 import com.example.audio.EqualizerState
 import com.example.audio.FftSnapshot
+import com.example.audio.ShuffleMode
 import com.example.audio.SpatialSoundMode
 import com.example.data.local.BookAnnotationEntity
 import com.example.data.local.BookEntity
@@ -16,6 +19,7 @@ import com.example.data.local.MmsPreferences
 import com.example.data.local.MmsSettings
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
+import com.example.data.local.VideoEntity
 import com.example.data.local.VisualizerPreset
 import com.example.data.remote.MmsRepository
 import com.example.juno.JunoCoordinator
@@ -29,13 +33,31 @@ import com.example.tts.StoryVoiceEngine
 import com.example.tts.StoryVoiceState
 import com.example.ui.components.MmsRoute
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+data class UnifiedOnlineSearchState(
+  val query: String = "",
+  val isSearching: Boolean = false,
+  val music: List<TrackEntity> = emptyList(),
+  val movies: List<VideoEntity> = emptyList(),
+  val books: List<BookEntity> = emptyList(),
+  val audiobooks: List<BookEntity> = emptyList(),
+) {
+  val totalCount: Int
+    get() = music.size + movies.size + books.size + audiobooks.size
+}
 
 class MmsViewModel(application: Application) : AndroidViewModel(application) {
   private val db = MmsDatabase.getInstance(application)
@@ -59,6 +81,12 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
 
   val playlists: StateFlow<List<PlaylistEntity>> =
     repository.playlists.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val offlineVideos: StateFlow<List<VideoEntity>> =
+    repository.offlineVideos.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val onlineVideos: StateFlow<List<VideoEntity>> =
+    repository.onlineVideos.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val allBooks: StateFlow<List<BookEntity>> =
     repository.allBooks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -86,11 +114,20 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
   private val _onlineMusicCategory = MutableStateFlow("Trending")
   val onlineMusicCategory: StateFlow<String> = _onlineMusicCategory.asStateFlow()
 
+  private val _onlineMusicLanguage = MutableStateFlow("All")
+  val onlineMusicLanguage: StateFlow<String> = _onlineMusicLanguage.asStateFlow()
+
+  private val _onlineMusicSearchQuery = MutableStateFlow("")
+  val onlineMusicSearchQuery: StateFlow<String> = _onlineMusicSearchQuery.asStateFlow()
+
   private val _onlineMusicResults = MutableStateFlow<List<TrackEntity>>(emptyList())
   val onlineMusicResults: StateFlow<List<TrackEntity>> = _onlineMusicResults.asStateFlow()
 
   private val _isLoadingOnlineMusic = MutableStateFlow(false)
   val isLoadingOnlineMusic: StateFlow<Boolean> = _isLoadingOnlineMusic.asStateFlow()
+
+  private val _isLoadingOnlineVideos = MutableStateFlow(false)
+  val isLoadingOnlineVideos: StateFlow<Boolean> = _isLoadingOnlineVideos.asStateFlow()
 
   private val _onlineMusicError = MutableStateFlow<String?>(null)
   val onlineMusicError: StateFlow<String?> = _onlineMusicError.asStateFlow()
@@ -125,17 +162,60 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
   private val _handsFreeAutoAnnounce = MutableStateFlow(false)
   val handsFreeAutoAnnounce: StateFlow<Boolean> = _handsFreeAutoAnnounce.asStateFlow()
 
+  private val _locationLocalHour = MutableStateFlow<Int?>(null)
+  val locationLocalHour: StateFlow<Int?> = _locationLocalHour.asStateFlow()
+
+  private val _aiSuggestedTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
+  val aiSuggestedTracks: StateFlow<List<TrackEntity>> = _aiSuggestedTracks.asStateFlow()
+
+  private val _unifiedOnlineSearch = MutableStateFlow(UnifiedOnlineSearchState())
+  val unifiedOnlineSearch: StateFlow<UnifiedOnlineSearchState> = _unifiedOnlineSearch.asStateFlow()
+
+  private var unifiedSearchJob: Job? = null
+
   init {
     playerManager.connect()
     StoryVoiceEngine.init(application)
-    // Apply saved EQ & Visualizer preferences
+    AiAudioRoutingMonitor.startMonitoring(application)
+    // Continuously feed known tracks to PlayerManager for zero-wait pre-buffering & AI Shuffle picks
+    viewModelScope.launch {
+      val mergedPoolFlow =
+        combine(
+          offlineTracks,
+          onlineTracksCached,
+          _onlineMusicResults,
+          favoriteTracks,
+          recentlyPlayedTracks,
+        ) { offline, cached, online, favs, recent ->
+          (favs + recent + offline + online + cached).distinctBy { it.id }
+        }
+      combine(
+        mergedPoolFlow,
+        playbackState.map { it.currentTrack }.distinctUntilChanged(),
+      ) { merged, currentTrack ->
+        merged to currentTrack
+      }.collect { (merged, currentTrack) ->
+        playerManager.updateDiscoveryPool(merged)
+        _aiSuggestedTracks.value = AiMusicCurator.suggestLovedTracks(merged, currentTrack, limit = 16)
+      }
+    }
+    var eqRestored = false
+    // Apply saved 10-band AI EQ, Routing & Visualizer preferences
     viewModelScope.launch {
       prefs.settingsFlow.collect { s ->
         SharedAudioEngine.equalizerController.setEnabled(s.eqEnabled)
+        if (!eqRestored) {
+          eqRestored = true
+          SharedAudioEngine.equalizerController.applyPreset(s.eqPresetName, s.eqCustomBandsCsv)
+        }
         SharedAudioEngine.equalizerController.setBassStrength(s.eqBassStrength)
         SharedAudioEngine.equalizerController.setTrebleBoost(s.eqTrebleBoost)
         SharedAudioEngine.equalizerController.setBalance(s.eqBalance)
         SharedAudioEngine.equalizerController.setPreampDb(s.eqPreampDb)
+        SharedAudioEngine.equalizerController.setAiEnhance(s.aiEnhanceEnabled, s.aiEnhanceStrength)
+        SharedAudioEngine.equalizerController.setAudioReactiveEq(s.audioReactiveEqEnabled)
+        AiAudioRoutingMonitor.setOverrideByName(s.audioRoutingOverride, application)
+        _onlineMusicLanguage.value = s.onlineMusicLanguage
         StoryVoiceEngine.setSpeechRate(s.ttsSpeechRate)
         StoryVoiceEngine.setPitch(s.ttsPitch)
         if (s.ttsPreferredVoiceName.isNotBlank()) {
@@ -143,11 +223,13 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
-    // Purge any cached excluded books before loading catalogs
+    // Purge any cached short tracks (< 1 min) and excluded books before loading catalogs
     viewModelScope.launch {
+      repository.purgeShortTracks()
       repository.purgeExcludedBooks()
       loadBooksCatalog("Trending Books")
       loadAudiobooks("Fiction")
+      loadOnlineMovies()
     }
     loadOnlineMusic("Trending")
   }
@@ -172,21 +254,56 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
     _handsFreeAutoAnnounce.value = enabled
   }
 
-  fun loadOnlineMusic(category: String, search: String = "") {
-    _onlineMusicCategory.value = category
-    if (category == "YouTube Music") {
-      _isLoadingOnlineMusic.value = false
-      _onlineMusicError.value = null
-      return
-    }
+  fun syncLiveLocationWeather(userInitiated: Boolean = false) {
     viewModelScope.launch {
+      val app = getApplication<Application>()
+      if (!com.example.data.remote.LocationWeatherRepository.hasLocationPermission(app)) {
+        if (userInitiated) {
+          _statusBanner.value = "Allow Location access to sync local weather & time"
+        }
+        return@launch
+      }
+      com.example.data.remote.LocationWeatherRepository.fetchLiveLocationWeather(app)
+        .onSuccess { live ->
+          _locationLocalHour.value = live.localHour
+          prefs.update {
+            it.copy(
+              autoScenicByTimeWeather = true,
+              liveLocationWeatherEnabled = true,
+              weatherCondition = live.weatherCondition,
+              locationCityLabel = live.cityLabel,
+            )
+          }
+          if (userInitiated) {
+            _statusBanner.value = "Synced weather: ${live.weatherCondition} (${live.cityLabel})"
+          }
+        }
+        .onFailure { err ->
+          if (userInitiated) {
+            _statusBanner.value = err.localizedMessage ?: "Could not fetch location weather"
+          }
+        }
+    }
+  }
+
+  fun loadOnlineMusic(
+    category: String,
+    search: String = "",
+    language: String = _onlineMusicLanguage.value,
+  ) {
+    _onlineMusicCategory.value = category
+    _onlineMusicLanguage.value = language
+    _onlineMusicSearchQuery.value = search
+    viewModelScope.launch {
+      prefs.update { it.copy(onlineMusicLanguage = language) }
       _isLoadingOnlineMusic.value = true
       _onlineMusicError.value = null
-      runCatching { repository.fetchOnlineMusic(category, search) }
+      runCatching { repository.fetchOnlineMusic(category, search, language) }
         .onSuccess { list ->
           _onlineMusicResults.value = list
           if (list.isEmpty()) {
-            _onlineMusicError.value = "No playable streams matched '$category'. Try another category or search."
+            _onlineMusicError.value =
+              "No playable >= 1:00 streams matched '$category' ($language). Try YouTube Music Web button above or another query."
           }
         }
         .onFailure { err ->
@@ -194,6 +311,66 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
         }
       _isLoadingOnlineMusic.value = false
     }
+  }
+
+  fun searchAllOnline(rawQuery: String) {
+    val q = rawQuery.trim()
+    if (q.isBlank()) {
+      clearUnifiedSearch()
+      return
+    }
+    unifiedSearchJob?.cancel()
+    unifiedSearchJob =
+      viewModelScope.launch {
+        _unifiedOnlineSearch.value = _unifiedOnlineSearch.value.copy(query = q, isSearching = true)
+        coroutineScope {
+          val musicDeferred = async {
+            val online = runCatching {
+              repository.fetchOnlineMusic("YouTube Music", q, _onlineMusicLanguage.value)
+            }.getOrDefault(emptyList())
+            val offlineMatches =
+              offlineTracks.value.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                  it.artist.contains(q, ignoreCase = true) ||
+                  it.album.contains(q, ignoreCase = true)
+              }
+            (offlineMatches + online).distinctBy { it.id }
+          }
+          val moviesDeferred = async {
+            val online = runCatching { repository.fetchOnlineMovies(q) }.getOrDefault(emptyList())
+            val offlineMatches = offlineVideos.value.filter { it.title.contains(q, ignoreCase = true) }
+            (offlineMatches + online).distinctBy { it.id }
+          }
+          val booksDeferred = async {
+            if (com.example.reader.BookContentFilter.isExcludedText(q)) emptyList()
+            else runCatching { repository.fetchOnlineBooks("Trending Books", q) }.getOrDefault(emptyList())
+          }
+          val audiobooksDeferred = async {
+            if (com.example.reader.BookContentFilter.isExcludedText(q)) emptyList()
+            else runCatching { repository.fetchAudiobooks("Fiction", q) }.getOrDefault(emptyList())
+          }
+
+          val musicRes = musicDeferred.await()
+          val movieRes = moviesDeferred.await()
+          val bookRes = booksDeferred.await()
+          val audioRes = audiobooksDeferred.await()
+
+          _unifiedOnlineSearch.value =
+            UnifiedOnlineSearchState(
+              query = q,
+              isSearching = false,
+              music = musicRes,
+              movies = movieRes,
+              books = bookRes,
+              audiobooks = audioRes,
+            )
+        }
+      }
+  }
+
+  fun clearUnifiedSearch() {
+    unifiedSearchJob?.cancel()
+    _unifiedOnlineSearch.value = UnifiedOnlineSearchState()
   }
 
   fun loadBooksCatalog(section: String, search: String = "") {
@@ -256,7 +433,9 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
     }
     viewModelScope.launch {
       val count = repository.importAudioUris(uris, "Selected Audio")
-      _statusBanner.value = if (count > 0) "Added $count local tracks to Offline Library" else "No readable audio found"
+      _statusBanner.value =
+        if (count > 0) "Added $count songs (>= 1 min) to Offline Library"
+        else "No songs >= 1 min found in selection"
     }
   }
 
@@ -267,7 +446,7 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
     }
     updateSettings { it.copy(musicFolderTreeUri = treeUri.toString()) }
     viewModelScope.launch {
-      _statusBanner.value = "Scanning folder for music..."
+      _statusBanner.value = "Scanning folder for songs (>= 1 min)..."
       val audioUris =
         withContext(Dispatchers.IO) {
           val found = mutableListOf<Uri>()
@@ -298,8 +477,93 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
         }
       val folderName = DocumentFile.fromTreeUri(ctx, treeUri)?.name ?: "Music Folder"
       val added = repository.importAudioUris(audioUris, folderName)
-      _statusBanner.value = "Scanned '$folderName': $added songs cached in library"
+      _statusBanner.value = "Scanned '$folderName': $added songs (>= 1 min) added"
     }
+  }
+
+  fun importVideoFiles(uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    val cr = getApplication<Application>().contentResolver
+    uris.forEach { uri ->
+      runCatching { cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+    viewModelScope.launch {
+      val count = repository.importVideoUris(uris, "Selected Videos")
+      _statusBanner.value = if (count > 0) "Added $count videos to MX Pro Library" else "No readable video found"
+    }
+  }
+
+  fun scanVideoFolderTree(treeUri: Uri) {
+    val ctx = getApplication<Application>()
+    runCatching {
+      ctx.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    viewModelScope.launch {
+      _statusBanner.value = "Scanning folder for videos..."
+      val videoUris =
+        withContext(Dispatchers.IO) {
+          val found = mutableListOf<Uri>()
+          val root = DocumentFile.fromTreeUri(ctx, treeUri)
+          fun walk(dir: DocumentFile?, depth: Int) {
+            if (dir == null || depth > 4) return
+            dir.listFiles().forEach { child ->
+              if (child.isDirectory) {
+                walk(child, depth + 1)
+              } else {
+                val type = child.type ?: ""
+                val name = child.name ?: ""
+                if (
+                  type.startsWith("video/") ||
+                    name.endsWith(".mp4", true) ||
+                    name.endsWith(".mkv", true) ||
+                    name.endsWith(".webm", true) ||
+                    name.endsWith(".avi", true) ||
+                    name.endsWith(".mov", true)
+                ) {
+                  found.add(child.uri)
+                }
+              }
+            }
+          }
+          walk(root, 0)
+          found
+        }
+      val folderName = DocumentFile.fromTreeUri(ctx, treeUri)?.name ?: "Videos"
+      val added = repository.importVideoUris(videoUris, folderName)
+      _statusBanner.value = "Scanned '$folderName': $added videos ready in MX Pro"
+    }
+  }
+
+  fun loadOnlineMovies(search: String = "") {
+    viewModelScope.launch {
+      _isLoadingOnlineVideos.value = true
+      runCatching { repository.fetchOnlineMovies(search) }
+      _isLoadingOnlineVideos.value = false
+    }
+  }
+
+  fun playDirectVideoUrl(title: String, streamUrl: String, onReady: (VideoEntity) -> Unit) {
+    val cleanUrl = streamUrl.trim()
+    if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+      _statusBanner.value = "Enter a valid http:// or https:// video stream URL"
+      return
+    }
+    viewModelScope.launch {
+      val video = repository.addCustomOnlineVideo(title, cleanUrl)
+      onReady(video)
+    }
+  }
+
+  fun saveVideoProgress(videoId: String, positionMs: Long) {
+    viewModelScope.launch { repository.saveVideoProgress(videoId, positionMs) }
+  }
+
+  fun saveVideoSubtitle(videoId: String, subtitleUri: String?) {
+    viewModelScope.launch { repository.saveVideoSubtitle(videoId, subtitleUri) }
+  }
+
+  fun deleteVideo(videoId: String) {
+    viewModelScope.launch { repository.deleteVideo(videoId) }
   }
 
   fun importLocalBook(uri: Uri, onImported: (BookEntity) -> Unit) {
@@ -398,6 +662,34 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
 
   fun playTrackList(tracks: List<TrackEntity>, index: Int) {
     playerManager.playTracks(tracks, index)
+  }
+
+  fun playAiSuggestedMix(startIndex: Int = 0) {
+    val mix =
+      _aiSuggestedTracks.value.ifEmpty {
+        (favoriteTracks.value + recentlyPlayedTracks.value + _onlineMusicResults.value + offlineTracks.value)
+          .distinctBy { it.id }
+      }
+    if (mix.isEmpty()) {
+      _statusBanner.value = "No songs loaded yet — search online or add offline music"
+      return
+    }
+    playerManager.setShuffleMode(ShuffleMode.AI_SMART)
+    playerManager.playTracks(mix, startIndex.coerceIn(0, mix.lastIndex))
+  }
+
+  fun setShuffleMode(mode: ShuffleMode) {
+    playerManager.setShuffleMode(mode)
+    _statusBanner.value =
+      when (mode) {
+        ShuffleMode.OFF -> "Sequential Auto-Next active"
+        ShuffleMode.NORMAL -> "Normal Shuffle active (next song pre-buffered)"
+        ShuffleMode.AI_SMART -> "AI Shuffle active — queued songs you love"
+      }
+  }
+
+  fun setAutoNextEnabled(enabled: Boolean) {
+    playerManager.setAutoNextEnabled(enabled)
   }
 
   fun playFromJson(

@@ -62,9 +62,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.example.audio.FftSnapshot
+import com.example.audio.ShuffleMode
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
 import com.example.media.PlaybackUiState
@@ -76,15 +84,18 @@ fun MusicPlayerScreen(
   playbackState: PlaybackUiState,
   fftSnapshot: FftSnapshot,
   playlists: List<PlaylistEntity>,
+  aiSuggestedTracks: List<TrackEntity> = emptyList(),
   onBack: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onNext: () -> Unit,
   onPrevious: () -> Unit,
   onSeekTo: (Long) -> Unit,
   onToggleShuffle: () -> Unit,
+  onSelectShuffleMode: (ShuffleMode) -> Unit = {},
   onCycleRepeat: () -> Unit,
   onToggleFavorite: (TrackEntity) -> Unit,
   onPlayQueueIndex: (Int) -> Unit,
+  onPlaySuggestedTrack: (List<TrackEntity>, Int) -> Unit = { _, _ -> },
   onAddTrackToPlaylist: (Long, String, TrackEntity) -> Unit,
   onCreatePlaylistAndAdd: (String, TrackEntity?) -> Unit,
   onOpenVisualizer: () -> Unit,
@@ -205,6 +216,72 @@ fun MusicPlayerScreen(
         }
       }
 
+      // Up Next Pre-Buffered Ready Status + Dual Shuffle Mode Chips
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        playbackState.nextReadyTrack?.let { upcoming ->
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color.White.copy(alpha = 0.08f),
+            modifier = Modifier.fillMaxWidth().testTag("player_up_next_ready"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = if (playbackState.isNextTrackPrebuffered) Color(0xFF10B981) else Color(0xFFF59E0B),
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = "Up Next: ${upcoming.title}",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = if (playbackState.isNextTrackPrebuffered) "Ready • Instant" else "Pre-buffering...",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (playbackState.isNextTrackPrebuffered) Color(0xFF34D399) else Color(0xFFFBBF24),
+              )
+            }
+          }
+        }
+
+        LazyRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          contentPadding = PaddingValues(horizontal = 2.dp),
+          modifier = Modifier.fillMaxWidth().testTag("player_shuffle_modes"),
+        ) {
+          items(ShuffleMode.entries) { mode ->
+            val selected = playbackState.shuffleMode == mode
+            FilterChip(
+              selected = selected,
+              onClick = { onSelectShuffleMode(mode) },
+              leadingIcon =
+                if (mode == ShuffleMode.AI_SMART) {
+                  { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                } else if (mode == ShuffleMode.NORMAL) {
+                  { Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                } else null,
+              label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = Color(0xFF06B6D4).copy(alpha = 0.28f),
+                  selectedLabelColor = Color.White,
+                  selectedLeadingIconColor = Color(0xFF38BDF8),
+                  labelColor = Color.White.copy(alpha = 0.78f),
+                ),
+            )
+          }
+        }
+      }
+
       // Seek Bar & Time
       Column {
         val dur = playbackState.durationMs.coerceAtLeast(1L)
@@ -226,11 +303,11 @@ fun MusicPlayerScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        IconButton(onClick = onToggleShuffle) {
+        IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("player_shuffle_btn")) {
           Icon(
-            Icons.Rounded.Shuffle,
-            contentDescription = "Shuffle",
-            tint = if (playbackState.shuffleEnabled) MaterialTheme.colorScheme.secondary else Color.White.copy(0.65f),
+            imageVector = if (playbackState.shuffleMode == ShuffleMode.AI_SMART) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
+            contentDescription = "Cycle Shuffle (${playbackState.shuffleMode.label})",
+            tint = if (playbackState.shuffleMode != ShuffleMode.OFF) MaterialTheme.colorScheme.secondary else Color.White.copy(0.65f),
           )
         }
         IconButton(onClick = onPrevious, modifier = Modifier.size(52.dp)) {
@@ -292,12 +369,26 @@ fun MusicPlayerScreen(
   }
 
   if (showQueueSheet) {
+    var showAiPicksTab by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = { showQueueSheet = false }) {
       Column(modifier = Modifier.padding(16.dp)) {
-        Text("Up Next Queue", style = MaterialTheme.typography.titleLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(
+            selected = !showAiPicksTab,
+            onClick = { showAiPicksTab = false },
+            label = { Text("Up Next Queue (${playbackState.queue.size})") },
+          )
+          FilterChip(
+            selected = showAiPicksTab,
+            onClick = { showAiPicksTab = true },
+            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            label = { Text("AI Songs You Love (${aiSuggestedTracks.size})") },
+          )
+        }
         Spacer(Modifier.height(10.dp))
+        val displayedList = if (showAiPicksTab) aiSuggestedTracks else playbackState.queue
         LazyColumn(modifier = Modifier.height(320.dp)) {
-          itemsIndexed(playbackState.queue) { idx, qTrack ->
+          itemsIndexed(displayedList) { idx, qTrack ->
             val current = qTrack.id == track?.id
             Row(
               modifier =
@@ -305,7 +396,12 @@ fun MusicPlayerScreen(
                   .clip(RoundedCornerShape(12.dp))
                   .background(if (current) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                   .clickable {
-                    onPlayQueueIndex(idx)
+                    if (showAiPicksTab) {
+                      onSelectShuffleMode(ShuffleMode.AI_SMART)
+                      onPlaySuggestedTrack(aiSuggestedTracks, idx)
+                    } else {
+                      onPlayQueueIndex(idx)
+                    }
                     showQueueSheet = false
                   }
                   .padding(12.dp),

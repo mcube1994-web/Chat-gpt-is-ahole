@@ -21,7 +21,7 @@ data class JsonPlaybackCommand(
  */
 object JsonSongParser {
   private val ALLOWED_SCHEMES = setOf("http", "https", "content", "file")
-  private val VALID_WEATHER = setOf("Clear", "Rainy", "Storm", "Snow", "Cloudy", "Windy")
+  private val VALID_WEATHER = setOf("Clear", "Hot", "Summer", "Cold", "Rainy", "Storm", "Snow", "Cloudy", "Windy")
 
   fun parseJson(rawJson: String): Result<JsonPlaybackCommand> =
     runCatching {
@@ -114,6 +114,7 @@ object JsonSongParser {
         .firstNotNullOfOrNull { key -> obj.optString(key).trim().takeIf { it.isNotEmpty() } }
     val durationSec = obj.optLong("durationSec", 0L).coerceAtLeast(0L)
     val durationMs = obj.optLong("durationMs", durationSec * 1000L).coerceAtLeast(0L)
+    if (durationMs in 1L until com.example.data.local.MIN_SONG_DURATION_MS) return null
     val id = obj.optString("id").trim().ifEmpty { "json_${rawUrl.hashCode()}_$idx" }
 
     return TrackEntity(

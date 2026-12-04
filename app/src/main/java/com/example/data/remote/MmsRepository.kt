@@ -6,10 +6,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.local.BookAnnotationEntity
 import com.example.data.local.BookEntity
+import com.example.data.local.MIN_SONG_DURATION_MS
 import com.example.data.local.MmsDao
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistTrackCrossRef
 import com.example.data.local.TrackEntity
+import com.example.data.local.VideoEntity
 import com.example.reader.BookContentFilter
 import com.example.reader.StarterClassicsCatalog
 import kotlinx.coroutines.Dispatchers
@@ -27,11 +29,17 @@ class MmsRepository(
   private val context: Context,
   private val dao: MmsDao,
 ) {
-  val offlineTracks: Flow<List<TrackEntity>> = dao.observeOfflineTracks()
-  val onlineTracks: Flow<List<TrackEntity>> = dao.observeOnlineTracks()
-  val favoriteTracks: Flow<List<TrackEntity>> = dao.observeFavoriteTracks()
-  val recentlyPlayedTracks: Flow<List<TrackEntity>> = dao.observeRecentlyPlayedTracks()
+  val offlineTracks: Flow<List<TrackEntity>> =
+    dao.observeOfflineTracks().map { list -> list.filter { it.durationMs >= MIN_SONG_DURATION_MS } }
+  val onlineTracks: Flow<List<TrackEntity>> =
+    dao.observeOnlineTracks().map { list -> list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS } }
+  val favoriteTracks: Flow<List<TrackEntity>> =
+    dao.observeFavoriteTracks().map { list -> list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS } }
+  val recentlyPlayedTracks: Flow<List<TrackEntity>> =
+    dao.observeRecentlyPlayedTracks().map { list -> list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS } }
   val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+  val offlineVideos: Flow<List<VideoEntity>> = dao.observeOfflineVideos()
+  val onlineVideos: Flow<List<VideoEntity>> = dao.observeOnlineVideos()
   val allBooks: Flow<List<BookEntity>> =
     dao.observeAllBooks().map { list -> list.filterNot { BookContentFilter.isExcludedBook(it) } }
   val downloadedBooks: Flow<List<BookEntity>> =
@@ -41,6 +49,11 @@ class MmsRepository(
 
   fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>> = dao.observePlaylistTracks(playlistId)
   fun observeAnnotations(bookId: String): Flow<List<BookAnnotationEntity>> = dao.observeAnnotations(bookId)
+
+  suspend fun purgeShortTracks() =
+    withContext(Dispatchers.IO) {
+      dao.deleteShortTracks(MIN_SONG_DURATION_MS)
+    }
 
   suspend fun markTrackPlayed(track: TrackEntity) {
     dao.upsertTrack(track.copy(lastPlayedAt = System.currentTimeMillis(), playCount = track.playCount + 1))
@@ -110,6 +123,11 @@ class MmsRepository(
               retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
 
+            // Strictly enforce no songs allowed under 1 minute (60,000 ms)
+            if (durationMs < MIN_SONG_DURATION_MS) {
+              return@runCatching
+            }
+
             imported.add(
               TrackEntity(
                 id = "local_${uri.toString().hashCode()}",
@@ -130,11 +148,142 @@ class MmsRepository(
       } finally {
         runCatching { retriever.release() }
       }
+      dao.deleteShortTracks(MIN_SONG_DURATION_MS)
       if (imported.isNotEmpty()) {
         dao.upsertTracks(imported)
       }
       imported.size
     }
+
+  suspend fun importVideoUris(uris: List<Uri>, folderLabel: String = "Device Videos"): Int =
+    withContext(Dispatchers.IO) {
+      val imported = mutableListOf<VideoEntity>()
+      val retriever = MediaMetadataRetriever()
+      try {
+        for (uri in uris) {
+          runCatching {
+            val fileName = queryDisplayName(uri) ?: "Video"
+            retriever.setDataSource(context, uri)
+            val title =
+              retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast('.')
+            val durationMs =
+              retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val width =
+              retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val height =
+              retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val resLabel =
+              when {
+                height >= 2160 || width >= 3840 -> "4K UHD"
+                height >= 1080 || width >= 1920 -> "1080p FHD"
+                height >= 720 || width >= 1280 -> "720p HD"
+                height > 0 -> "${height}p"
+                else -> "HD"
+              }
+            imported.add(
+              VideoEntity(
+                id = "local_vid_${uri.toString().hashCode()}",
+                title = title.take(100),
+                mediaUri = uri.toString(),
+                artworkUri = uri.toString(),
+                durationMs = durationMs,
+                folder = folderLabel,
+                isOnline = false,
+                category = "Offline",
+                resolutionLabel = resLabel,
+              )
+            )
+          }
+        }
+      } finally {
+        runCatching { retriever.release() }
+      }
+      if (imported.isNotEmpty()) {
+        dao.upsertVideos(imported)
+      }
+      imported.size
+    }
+
+  suspend fun fetchOnlineMovies(searchQuery: String = ""): List<VideoEntity> =
+    withContext(Dispatchers.IO) {
+      val q =
+        buildString {
+          append("mediatype:(movies) AND format:(MPEG4)")
+          if (searchQuery.isNotBlank()) {
+            append(" AND (title:($searchQuery) OR subject:($searchQuery) OR creator:($searchQuery))")
+          } else {
+            append(" AND (collection:(feature_films) OR subject:(sci-fi) OR subject:(adventure) OR subject:(comedy))")
+          }
+        }
+      val searchResp = runCatching { NetworkModule.archiveApi.search(query = q, rows = 12) }.getOrNull()
+      val docs = searchResp?.response?.docs.orEmpty().take(10)
+      val videos =
+        coroutineScope {
+          docs
+            .map { doc ->
+              async {
+                runCatching {
+                  val meta = NetworkModule.archiveApi.getMetadata(doc.identifier)
+                  val mp4 =
+                    meta.files.firstOrNull {
+                      it.name.endsWith(".mp4", ignoreCase = true) && !it.name.contains("_512kb", true)
+                    } ?: meta.files.firstOrNull { it.name.endsWith(".mp4", ignoreCase = true) }
+                      ?: return@async null
+                  val durSec = mp4.length?.toDoubleOrNull()?.toLong() ?: 0L
+                  VideoEntity(
+                    id = "ia_vid_${doc.identifier}",
+                    title = (doc.title ?: doc.identifier).take(100),
+                    mediaUri = "https://archive.org/download/${doc.identifier}/${Uri.encode(mp4.name, "/")}",
+                    artworkUri = "https://archive.org/services/img/${doc.identifier}",
+                    durationMs = durSec * 1000L,
+                    folder = "Online • Archive Films",
+                    isOnline = true,
+                    category = doc.languageText(),
+                    resolutionLabel = "Stream MP4",
+                  )
+                }.getOrNull()
+              }
+            }
+            .awaitAll()
+            .filterNotNull()
+        }
+      if (videos.isNotEmpty()) {
+        dao.upsertVideos(videos)
+      }
+      videos
+    }
+
+  suspend fun addCustomOnlineVideo(title: String, streamUrl: String): VideoEntity {
+    val cleanTitle = title.trim().ifEmpty { streamUrl.substringAfterLast('/').substringBefore('?').ifEmpty { "Online Stream" } }
+    val entity =
+      VideoEntity(
+        id = "url_vid_${streamUrl.hashCode()}",
+        title = cleanTitle.take(100),
+        mediaUri = streamUrl.trim(),
+        artworkUri = null,
+        durationMs = 0L,
+        folder = "Direct Stream",
+        isOnline = true,
+        category = "Custom URL",
+        resolutionLabel = "Direct Stream",
+      )
+    dao.upsertVideo(entity)
+    return entity
+  }
+
+  suspend fun saveVideoProgress(videoId: String, positionMs: Long) {
+    dao.updateVideoProgress(videoId, positionMs.coerceAtLeast(0L))
+  }
+
+  suspend fun saveVideoSubtitle(videoId: String, subtitleUri: String?) {
+    dao.updateVideoSubtitle(videoId, subtitleUri)
+  }
+
+  suspend fun deleteVideo(videoId: String) {
+    dao.deleteVideoById(videoId)
+  }
 
   /**
    * Imports a local EPUB, PDF, or TXT book selected via SAF OpenDocument.
@@ -199,33 +348,65 @@ class MmsRepository(
     }
 
   /**
-   * Fetches real legal Creative Commons & Open-Access music streams from Audius and Internet Archive.
-   * Only returns items with verified playable stream URLs.
+   * Fetches real streams from YouTube Music (via Piped/Invidious JSON), Audius, and Internet Archive.
+   * Strictly enforces minimum duration >= 60 seconds (no songs allowed under 1 min) and supports Language filter.
    */
-  suspend fun fetchOnlineMusic(category: String, searchQuery: String = ""): List<TrackEntity> =
+  suspend fun fetchOnlineMusic(
+    category: String,
+    searchQuery: String = "",
+    languageFilter: String = "All",
+  ): List<TrackEntity> =
     withContext(Dispatchers.IO) {
+      val effectiveLang =
+        when {
+          !languageFilter.equals("All", ignoreCase = true) -> languageFilter
+          category in setOf("Bengali", "Hindi", "English", "Instrumental") -> category
+          else -> "All"
+        }
       val combined = mutableListOf<TrackEntity>()
 
+      if (category == "YouTube Music" || searchQuery.isNotBlank()) {
+        val ytQuery = searchQuery.ifBlank { "latest songs audio" }
+        val ytTracks = YouTubeMusicRepository.searchAndResolveTracks(ytQuery, effectiveLang, maxItems = 12)
+        combined.addAll(ytTracks)
+      }
+
       // 1. Fetch from Audius Open Streaming API (modern tracks + artwork)
-      if (category != "Bengali" && category != "Hindi") {
+      val skipAudiusForRegional =
+        (category == "Bengali" || category == "Hindi" ||
+          effectiveLang.equals("Bengali", true) ||
+          effectiveLang.equals("Hindi", true) ||
+          effectiveLang.equals("Tamil", true) ||
+          effectiveLang.equals("Telugu", true)) && searchQuery.isBlank()
+
+      if (!skipAudiusForRegional && category != "YouTube Music") {
+        val audiusQuery =
+          when {
+            searchQuery.isNotBlank() && !effectiveLang.equals("All", true) ->
+              "$searchQuery $effectiveLang"
+            searchQuery.isNotBlank() -> searchQuery
+            !effectiveLang.equals("All", true) && !effectiveLang.equals("English", true) ->
+              effectiveLang
+            else -> ""
+          }
         val audiusResp =
           runCatching {
-            if (searchQuery.isNotBlank()) {
-              NetworkModule.audiusApi.searchTracks(searchQuery)
+            if (audiusQuery.isNotBlank()) {
+              NetworkModule.audiusApi.searchTracks(audiusQuery)
             } else {
               val genre =
-                when (category) {
-                  "Instrumental" -> "Ambient"
-                  "Popular" -> "Pop"
-                  "New Releases" -> "Electronic"
+                when {
+                  category == "Instrumental" || effectiveLang.equals("Instrumental", true) -> "Ambient"
+                  category == "Popular" -> "Pop"
+                  category == "New Releases" -> "Electronic"
                   else -> null
                 }
               NetworkModule.audiusApi.getTrending(genre = genre)
             }
           }.getOrNull()
 
-        audiusResp?.data.orEmpty().take(12).forEach { at ->
-          if (at.id.isNotBlank()) {
+        audiusResp?.data.orEmpty().forEach { at ->
+          if (at.id.isNotBlank() && at.duration * 1000L >= MIN_SONG_DURATION_MS) {
             combined.add(
               TrackEntity(
                 id = "aud_${at.id}",
@@ -233,85 +414,109 @@ class MmsRepository(
                 artist = at.user?.name?.take(60) ?: "Audius Artist",
                 album = at.genre ?: category,
                 folder = "Online • Audius",
-                durationMs = at.duration.toLong().coerceAtLeast(30L) * 1000L,
+                durationMs = at.duration.toLong() * 1000L,
                 mediaUri = "https://discoveryprovider.audius.co/v1/tracks/${at.id}/stream?app_name=MMS_Studio",
                 artworkUri = at.artwork?.medium ?: at.artwork?.small,
                 isOnline = true,
                 category = category,
-                language = "Multi",
+                language = if (effectiveLang == "All") "Multi" else effectiveLang,
               )
             )
           }
         }
       }
 
-      // 2. Fetch from Internet Archive Open Audio (rich for Bengali, Hindi, and World Music)
-      val query =
-        buildString {
-          append("mediatype:(audio) AND (format:(VBR MP3) OR format:(MP3))")
-          if (searchQuery.isNotBlank()) {
-            append(" AND (title:($searchQuery) OR creator:($searchQuery) OR subject:($searchQuery))")
-          } else {
-            when (category) {
-              "Bengali" -> append(" AND (subject:(bengali) OR language:(bengali) OR title:(rabindra) OR title:(bangla))")
-              "Hindi" -> append(" AND (subject:(hindi) OR language:(hindi) OR subject:(bollywood) OR subject:(hindustani))")
-              "English" -> append(" AND (language:(eng) OR language:(english)) AND (subject:(indie) OR subject:(acoustic) OR subject:(jazz) OR subject:(electronic))")
-              "Instrumental" -> append(" AND (subject:(instrumental) OR subject:(ambient) OR subject:(piano) OR subject:(classical))")
-              "New Releases" -> append(" AND year:[2022 TO 2026]")
-              "Popular" -> append(" AND (subject:(electronic) OR subject:(synthwave) OR subject:(lofi))")
-              else -> append(" AND (subject:(music) OR subject:(soundtrack) OR subject:(lofi) OR subject:(electronic))")
-            }
+      // 2. Fetch from Internet Archive Open Audio (rich for Bengali, Hindi, Tamil, Telugu, Punjabi, Spanish & World Music)
+      val shouldQueryArchive = category != "YouTube Music" || combined.isEmpty()
+      if (shouldQueryArchive) {
+        val langLower = effectiveLang.lowercase()
+        val langQueryClause =
+          when (langLower) {
+            "bengali" -> "(subject:(bengali) OR language:(bengali) OR language:(ben) OR title:(rabindra) OR title:(bangla))"
+            "hindi" -> "(subject:(hindi) OR language:(hindi) OR language:(hin) OR subject:(bollywood) OR subject:(hindustani))"
+            "tamil" -> "(subject:(tamil) OR language:(tamil) OR language:(tam))"
+            "telugu" -> "(subject:(telugu) OR language:(telugu) OR language:(tel))"
+            "punjabi" -> "(subject:(punjabi) OR language:(punjabi) OR language:(pan))"
+            "spanish" -> "(subject:(spanish) OR language:(spanish) OR language:(spa) OR subject:(latin))"
+            "english" -> "(language:(eng) OR language:(english))"
+            "instrumental" -> "(subject:(instrumental) OR subject:(ambient) OR subject:(piano) OR subject:(classical))"
+            else -> ""
           }
-        }
-
-      val searchResp = runCatching { NetworkModule.archiveApi.search(query = query, rows = 10) }.getOrNull()
-      val docs = searchResp?.response?.docs.orEmpty().take(8)
-
-      val archiveResolved =
-        coroutineScope {
-          docs
-            .map { doc ->
-              async {
-                runCatching {
-                  val meta = NetworkModule.archiveApi.getMetadata(doc.identifier)
-                  val mp3 =
-                    meta.files.firstOrNull { file ->
-                      file.name.endsWith(".mp3", ignoreCase = true) &&
-                        !file.name.contains("_64kb", ignoreCase = true)
-                    } ?: meta.files.firstOrNull { it.name.endsWith(".mp3", ignoreCase = true) }
-
-                  if (mp3 == null) return@async null
-
-                  val encodedName = Uri.encode(mp3.name, "/")
-                  val streamUrl = "https://archive.org/download/${doc.identifier}/$encodedName"
-                  val coverUrl = "https://archive.org/services/img/${doc.identifier}"
-                  val durationSec = mp3.length?.toDoubleOrNull()?.toLong() ?: 180L
-
-                  TrackEntity(
-                    id = "ia_${doc.identifier}_${mp3.name.hashCode()}",
-                    title = (doc.title ?: mp3.title ?: mp3.name.substringBeforeLast('.')).take(80),
-                    artist = doc.creatorText().take(60),
-                    album = category,
-                    folder = "Online • Archive.org",
-                    durationMs = durationSec * 1000L,
-                    mediaUri = streamUrl,
-                    artworkUri = coverUrl,
-                    isOnline = true,
-                    category = category,
-                    language = doc.languageText(),
-                  )
-                }.getOrNull()
+        val query =
+          buildString {
+            append("mediatype:(audio) AND (format:(VBR MP3) OR format:(MP3))")
+            if (langQueryClause.isNotEmpty()) {
+              append(" AND $langQueryClause")
+            }
+            if (searchQuery.isNotBlank()) {
+              append(" AND (title:($searchQuery) OR creator:($searchQuery) OR subject:($searchQuery))")
+            } else if (langQueryClause.isEmpty()) {
+              when (category) {
+                "New Releases" -> append(" AND year:[2022 TO 2026]")
+                "Popular" -> append(" AND (subject:(electronic) OR subject:(synthwave) OR subject:(lofi))")
+                else -> append(" AND (subject:(music) OR subject:(soundtrack) OR subject:(lofi) OR subject:(electronic))")
               }
             }
-            .awaitAll()
-            .filterNotNull()
-        }
+          }
 
-      combined.addAll(archiveResolved)
-      if (combined.isNotEmpty()) {
-        dao.upsertTracks(combined)
+        val searchResp = runCatching { NetworkModule.archiveApi.search(query = query, rows = 12) }.getOrNull()
+        val docs = searchResp?.response?.docs.orEmpty().take(10)
+
+        val archiveResolved =
+          coroutineScope {
+            docs
+              .map { doc ->
+                async {
+                  runCatching {
+                    val meta = NetworkModule.archiveApi.getMetadata(doc.identifier)
+                    val mp3 =
+                      meta.files.firstOrNull { file ->
+                        file.name.endsWith(".mp3", ignoreCase = true) &&
+                          !file.name.contains("_64kb", ignoreCase = true)
+                      } ?: meta.files.firstOrNull { it.name.endsWith(".mp3", ignoreCase = true) }
+
+                    if (mp3 == null) return@async null
+
+                    val durationSec = mp3.length?.toDoubleOrNull()?.toLong() ?: 180L
+                    if (durationSec * 1000L < MIN_SONG_DURATION_MS) return@async null
+
+                    val encodedName = Uri.encode(mp3.name, "/")
+                    val streamUrl = "https://archive.org/download/${doc.identifier}/$encodedName"
+                    val coverUrl = "https://archive.org/services/img/${doc.identifier}"
+
+                    TrackEntity(
+                      id = "ia_${doc.identifier}_${mp3.name.hashCode()}",
+                      title = (doc.title ?: mp3.title ?: mp3.name.substringBeforeLast('.')).take(80),
+                      artist = doc.creatorText().take(60),
+                      album = category,
+                      folder = "Online • Archive.org",
+                      durationMs = durationSec * 1000L,
+                      mediaUri = streamUrl,
+                      artworkUri = coverUrl,
+                      isOnline = true,
+                      category = category,
+                      language = if (effectiveLang == "All") doc.languageText() else effectiveLang,
+                    )
+                  }.getOrNull()
+                }
+              }
+              .awaitAll()
+              .filterNotNull()
+          }
+
+        combined.addAll(archiveResolved)
       }
-      combined
+
+      val filtered =
+        combined
+          .filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+          .distinctBy { it.id }
+
+      dao.deleteShortTracks(MIN_SONG_DURATION_MS)
+      if (filtered.isNotEmpty()) {
+        dao.upsertTracks(filtered)
+      }
+      filtered
     }
 
   suspend fun purgeExcludedBooks() =

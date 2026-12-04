@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.view.ViewGroup
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -39,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,22 +59,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Shuffle
+import com.example.audio.ShuffleMode
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
-
-import android.annotation.SuppressLint
-import android.view.ViewGroup
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.remote.YouTubeMusicRepository
 import com.example.ui.components.JsonPlayDialog
+import java.net.URLEncoder
 
 private val ONLINE_SECTIONS = listOf(
   "Trending",
+  "YouTube Music",
   "Popular",
   "New Releases",
   "Recommended",
@@ -72,30 +83,41 @@ private val ONLINE_SECTIONS = listOf(
   "Hindi",
   "English",
   "Instrumental",
-  "YouTube Music",
 )
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun OnlineMusicScreen(
   selectedCategory: String,
+  selectedLanguage: String,
+  initialSearchQuery: String = "",
   tracks: List<TrackEntity>,
   playlists: List<PlaylistEntity>,
+  aiSuggestedTracks: List<TrackEntity> = emptyList(),
+  shuffleMode: ShuffleMode = ShuffleMode.OFF,
   isLoading: Boolean,
   errorMessage: String?,
   onBack: () -> Unit,
-  onSelectCategory: (String, String) -> Unit,
+  onSelectCategory: (String, String, String) -> Unit,
   onPlayTracks: (List<TrackEntity>, Int) -> Unit,
+  onSelectShuffleMode: (ShuffleMode) -> Unit = {},
   onAddTrackToPlaylist: (Long, String, TrackEntity) -> Unit,
   onCreatePlaylistAndAdd: (String, TrackEntity?) -> Unit,
   onPlayJson: (String, Boolean) -> String? = { _, _ -> null },
   modifier: Modifier = Modifier,
 ) {
-  var searchQuery by remember { mutableStateOf("") }
+  var searchQuery by remember { mutableStateOf(initialSearchQuery) }
   var trackForPlaylist by remember { mutableStateOf<TrackEntity?>(null) }
   var showJsonDialog by remember { mutableStateOf(false) }
+  var showYouTubeWebFallback by remember { mutableStateOf(false) }
   var newPlaylistName by remember { mutableStateOf("") }
   val isYouTubeMusicMode = selectedCategory == "YouTube Music"
+
+  LaunchedEffect(initialSearchQuery) {
+    if (initialSearchQuery.isNotBlank()) {
+      searchQuery = initialSearchQuery
+    }
+  }
 
   Column(modifier = modifier.fillMaxSize()) {
     Row(
@@ -108,35 +130,61 @@ fun OnlineMusicScreen(
       Column(modifier = Modifier.weight(1f)) {
         Text("Online Music", style = MaterialTheme.typography.titleLarge)
         Text(
-          if (isYouTubeMusicMode) "Official YouTube Music Web Gateway" else "Legal Open Streams (Audius & Archive.org) • ExoPlayer",
+          if (isYouTubeMusicMode) {
+            "YouTube Music Native Fetch • >= 1:00 Only • AI EQ Ready"
+          } else {
+            "Streams (YouTube Music, Audius & Archive) • >= 1:00 Only"
+          },
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      IconButton(onClick = { showYouTubeWebFallback = !showYouTubeWebFallback }) {
+        Icon(
+          Icons.Rounded.OpenInBrowser,
+          contentDescription = "Open in YouTube Music Web",
+          tint = if (showYouTubeWebFallback) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
         )
       }
       IconButton(onClick = { showJsonDialog = true }, modifier = Modifier.testTag("online_json_play_btn")) {
         Icon(Icons.Rounded.Code, contentDescription = "JSON Play Song")
       }
-      IconButton(onClick = { onSelectCategory(selectedCategory, searchQuery) }) {
+      IconButton(onClick = { onSelectCategory(selectedCategory, searchQuery, selectedLanguage) }) {
         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
       }
     }
 
-    if (!isYouTubeMusicMode) {
-      OutlinedTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it },
-        placeholder = { Text("Search songs, artists, albums...") },
-        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-        trailingIcon = {
-          TextButton(onClick = { onSelectCategory(selectedCategory, searchQuery) }) { Text("Go") }
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("online_music_search"),
-      )
-      Spacer(Modifier.height(10.dp))
-    }
+    OutlinedTextField(
+      value = searchQuery,
+      onValueChange = { searchQuery = it },
+      placeholder = {
+        Text("Search any song e.g. Billie Jean, Arijit...")
+      },
+      leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+      trailingIcon = {
+        TextButton(onClick = {
+          showYouTubeWebFallback = false
+          onSelectCategory(selectedCategory, searchQuery, selectedLanguage)
+        }) { Text("Go") }
+      },
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+      keyboardActions =
+        KeyboardActions(
+          onSearch = {
+            showYouTubeWebFallback = false
+            onSelectCategory(selectedCategory, searchQuery, selectedLanguage)
+          }
+        ),
+      shape = RoundedCornerShape(16.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("online_music_search"),
+    )
 
+    Spacer(Modifier.height(10.dp))
+
+    // Category Chips
     LazyRow(
       contentPadding = PaddingValues(horizontal = 16.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -144,16 +192,84 @@ fun OnlineMusicScreen(
       items(ONLINE_SECTIONS) { cat ->
         FilterChip(
           selected = selectedCategory == cat,
-          onClick = { onSelectCategory(cat, searchQuery) },
+          onClick = {
+            showYouTubeWebFallback = false
+            onSelectCategory(cat, searchQuery, selectedLanguage)
+          },
           label = { Text(cat) },
         )
       }
     }
 
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(6.dp))
+
+    // Language Filter Chips
+    LazyRow(
+      contentPadding = PaddingValues(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.testTag("online_music_language_row"),
+    ) {
+      item {
+        Icon(
+          Icons.Rounded.Language,
+          contentDescription = "Language Filter",
+          tint = MaterialTheme.colorScheme.secondary,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+      items(YouTubeMusicRepository.SUPPORTED_LANGUAGES) { lang ->
+        FilterChip(
+          selected = selectedLanguage.equals(lang, ignoreCase = true),
+          onClick = {
+            showYouTubeWebFallback = false
+            onSelectCategory(selectedCategory, searchQuery, lang)
+          },
+          label = { Text(lang) },
+        )
+      }
+    }
+
+    Spacer(Modifier.height(6.dp))
+
+    // Normal Shuffle + AI Shuffle Quick Actions
+    LazyRow(
+      contentPadding = PaddingValues(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      item {
+        FilterChip(
+          selected = shuffleMode == ShuffleMode.NORMAL,
+          onClick = {
+            onSelectShuffleMode(ShuffleMode.NORMAL)
+            if (tracks.isNotEmpty()) onPlayTracks(tracks, 0)
+          },
+          leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          label = { Text("Normal Shuffle") },
+        )
+      }
+      item {
+        FilterChip(
+          selected = shuffleMode == ShuffleMode.AI_SMART,
+          onClick = {
+            onSelectShuffleMode(ShuffleMode.AI_SMART)
+            val mix = aiSuggestedTracks.ifEmpty { tracks }
+            if (mix.isNotEmpty()) onPlayTracks(mix, 0)
+          },
+          leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          label = { Text("AI Shuffle (Songs You Love)") },
+        )
+      }
+    }
+
+    Spacer(Modifier.height(8.dp))
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      if (isYouTubeMusicMode) {
+      if (showYouTubeWebFallback) {
+        val targetUrl =
+          if (searchQuery.isNotBlank()) {
+            "https://music.youtube.com/search?q=${URLEncoder.encode(searchQuery.trim(), "UTF-8")}"
+          } else "https://music.youtube.com"
         AndroidView(
           factory = { ctx ->
             WebView(ctx).apply {
@@ -165,7 +281,12 @@ fun OnlineMusicScreen(
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
               }
               webViewClient = WebViewClient()
-              loadUrl("https://music.youtube.com")
+              loadUrl(targetUrl)
+            }
+          },
+          update = { wv ->
+            if (wv.url != targetUrl && searchQuery.isNotBlank()) {
+              wv.loadUrl(targetUrl)
             }
           },
           modifier = Modifier.fillMaxSize().padding(bottom = 140.dp),
@@ -175,14 +296,21 @@ fun OnlineMusicScreen(
           Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator()
             Spacer(Modifier.height(10.dp))
-            Text("Fetching verified open-access streams...", style = MaterialTheme.typography.bodySmall)
+            Text(
+              if (isYouTubeMusicMode || searchQuery.isNotBlank()) "Searching YouTube Music & open streams (>= 1 min)..."
+              else "Fetching streams (${selectedLanguage}) >= 1 min...",
+              style = MaterialTheme.typography.bodySmall,
+            )
           }
         }
         errorMessage != null && tracks.isEmpty() -> {
           Column(modifier = Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(errorMessage, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(10.dp))
-            TextButton(onClick = { onSelectCategory(selectedCategory, searchQuery) }) { Text("Retry") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              TextButton(onClick = { onSelectCategory(selectedCategory, searchQuery, selectedLanguage) }) { Text("Retry") }
+              TextButton(onClick = { showYouTubeWebFallback = true }) { Text("Search in YouTube Music Web") }
+            }
           }
         }
         else -> {
@@ -215,7 +343,14 @@ fun OnlineMusicScreen(
                   Spacer(Modifier.width(12.dp))
                   Column(modifier = Modifier.weight(1f)) {
                     Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${track.artist} • ${track.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val durText = formatTrackDuration(track.durationMs)
+                    Text(
+                      "${track.artist} • ${track.language} • $durText",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
                   }
                   IconButton(onClick = { trackForPlaylist = track }) {
                     Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "Add to Playlist")
@@ -285,4 +420,12 @@ fun OnlineMusicScreen(
       onPlayJson = onPlayJson,
     )
   }
+}
+
+private fun formatTrackDuration(ms: Long): String {
+  if (ms <= 0L) return "Live"
+  val totalSec = (ms / 1000L).toInt()
+  val min = totalSec / 60
+  val sec = totalSec % 60
+  return String.format("%d:%02d", min, sec)
 }

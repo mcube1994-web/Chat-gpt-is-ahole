@@ -48,6 +48,7 @@ fun SettingsScreen(
   storageUsedMb: Double,
   onBack: () -> Unit,
   onUpdateSettings: ((MmsSettings) -> MmsSettings) -> Unit,
+  onSyncLocationWeather: () -> Unit = {},
   onScanFolder: (Uri) -> Unit,
   onOpenEqualizer: () -> Unit,
   modifier: Modifier = Modifier,
@@ -107,10 +108,18 @@ fun SettingsScreen(
         SettingsToggleRow("Auto GIF by Time & Weather", settings.autoScenicByTimeWeather) { v ->
           onUpdateSettings { it.copy(autoScenicByTimeWeather = v) }
         }
+        SettingsToggleRow("Live Weather & Time by Location", settings.liveLocationWeatherEnabled) { v ->
+          onUpdateSettings { it.copy(liveLocationWeatherEnabled = v, autoScenicByTimeWeather = true) }
+          if (v) onSyncLocationWeather()
+        }
+        Button(onClick = onSyncLocationWeather, modifier = Modifier.fillMaxWidth()) {
+          val locText = settings.locationCityLabel.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+          Text("Sync Weather & Time Now$locText")
+        }
 
         Text("Weather Mode (${settings.weatherCondition})", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          listOf("Clear", "Rainy", "Storm", "Snow", "Cloudy", "Windy").forEach { w ->
+          listOf("Clear", "Hot", "Cold", "Rainy", "Storm", "Snow", "Cloudy", "Windy").forEach { w ->
             FilterChip(
               selected = settings.weatherCondition.equals(w, true),
               onClick = { onUpdateSettings { it.copy(autoScenicByTimeWeather = true, weatherCondition = w) } },

@@ -52,7 +52,9 @@ data class MmsSettings(
   val themeMode: ThemeMode = ThemeMode.DARK,
   val accentStyle: AccentStyle = AccentStyle.INDIGO_PULSE,
   val autoScenicByTimeWeather: Boolean = true,
+  val liveLocationWeatherEnabled: Boolean = true,
   val weatherCondition: String = "Clear",
+  val locationCityLabel: String = "",
   val scenicBackgroundIndex: Int = 0,
   val animatedBackgroundEnabled: Boolean = true,
   val visualizerSceneIndex: Int = 1,
@@ -68,6 +70,11 @@ data class MmsSettings(
   val eqTrebleBoost: Float = 0f,
   val eqBalance: Float = 0f,
   val eqPreampDb: Float = 0f,
+  val aiEnhanceEnabled: Boolean = true,
+  val aiEnhanceStrength: Float = 0.72f,
+  val audioReactiveEqEnabled: Boolean = true,
+  val audioRoutingOverride: String = "AUTO",
+  val onlineMusicLanguage: String = "All",
   val readerTheme: ReaderTheme = ReaderTheme.MIDNIGHT,
   val readerFontSizeSp: Float = 18f,
   val readerFontFamily: String = "Sans",
@@ -88,7 +95,9 @@ class MmsPreferences(private val context: Context) {
     val THEME_MODE = stringPreferencesKey("theme_mode")
     val ACCENT_STYLE = stringPreferencesKey("accent_style")
     val AUTO_SCENIC = booleanPreferencesKey("auto_scenic")
+    val LIVE_LOCATION_WEATHER = booleanPreferencesKey("live_location_weather")
     val WEATHER = stringPreferencesKey("weather")
+    val LOCATION_CITY_LABEL = stringPreferencesKey("location_city_label")
     val SCENIC_INDEX = intPreferencesKey("scenic_index")
     val ANIMATED_BG = booleanPreferencesKey("animated_bg")
     val VIS_SCENE = intPreferencesKey("vis_scene")
@@ -104,6 +113,11 @@ class MmsPreferences(private val context: Context) {
     val EQ_TREBLE = floatPreferencesKey("eq_treble")
     val EQ_BALANCE = floatPreferencesKey("eq_balance")
     val EQ_PREAMP = floatPreferencesKey("eq_preamp")
+    val AI_ENHANCE_ENABLED = booleanPreferencesKey("ai_enhance_enabled")
+    val AI_ENHANCE_STRENGTH = floatPreferencesKey("ai_enhance_strength")
+    val AUDIO_REACTIVE_EQ_ENABLED = booleanPreferencesKey("audio_reactive_eq_enabled")
+    val AUDIO_ROUTING_OVERRIDE = stringPreferencesKey("audio_routing_override")
+    val ONLINE_MUSIC_LANGUAGE = stringPreferencesKey("online_music_language")
     val READER_THEME = stringPreferencesKey("reader_theme")
     val READER_FONT_SIZE = floatPreferencesKey("reader_font_size")
     val READER_FONT_FAMILY = stringPreferencesKey("reader_font_family")
@@ -129,10 +143,12 @@ class MmsPreferences(private val context: Context) {
           runCatching { AccentStyle.valueOf(p[Keys.ACCENT_STYLE] ?: AccentStyle.INDIGO_PULSE.name) }
             .getOrDefault(AccentStyle.INDIGO_PULSE),
         autoScenicByTimeWeather = p[Keys.AUTO_SCENIC] ?: true,
+        liveLocationWeatherEnabled = p[Keys.LIVE_LOCATION_WEATHER] ?: true,
         weatherCondition = p[Keys.WEATHER] ?: "Clear",
+        locationCityLabel = p[Keys.LOCATION_CITY_LABEL] ?: "",
         scenicBackgroundIndex = p[Keys.SCENIC_INDEX] ?: 0,
         animatedBackgroundEnabled = p[Keys.ANIMATED_BG] ?: true,
-        visualizerSceneIndex = p[Keys.VIS_SCENE] ?: 0,
+        visualizerSceneIndex = p[Keys.VIS_SCENE] ?: 1,
         visualizerAutoChange = p[Keys.VIS_AUTO_CHANGE] ?: false,
         visualizerSensitivity = p[Keys.VIS_SENSITIVITY] ?: 1.45f,
         visualizerBassResponse = p[Keys.VIS_BASS] ?: 1.55f,
@@ -149,6 +165,11 @@ class MmsPreferences(private val context: Context) {
         eqTrebleBoost = p[Keys.EQ_TREBLE] ?: 0f,
         eqBalance = p[Keys.EQ_BALANCE] ?: 0f,
         eqPreampDb = p[Keys.EQ_PREAMP] ?: 0f,
+        aiEnhanceEnabled = p[Keys.AI_ENHANCE_ENABLED] ?: true,
+        aiEnhanceStrength = p[Keys.AI_ENHANCE_STRENGTH] ?: 0.72f,
+        audioReactiveEqEnabled = p[Keys.AUDIO_REACTIVE_EQ_ENABLED] ?: true,
+        audioRoutingOverride = p[Keys.AUDIO_ROUTING_OVERRIDE] ?: "AUTO",
+        onlineMusicLanguage = p[Keys.ONLINE_MUSIC_LANGUAGE] ?: "All",
         readerTheme =
           runCatching { ReaderTheme.valueOf(p[Keys.READER_THEME] ?: ReaderTheme.MIDNIGHT.name) }
             .getOrDefault(ReaderTheme.MIDNIGHT),
@@ -180,10 +201,12 @@ class MmsPreferences(private val context: Context) {
               }
               .getOrDefault(AccentStyle.INDIGO_PULSE),
           autoScenicByTimeWeather = prefs[Keys.AUTO_SCENIC] ?: true,
+          liveLocationWeatherEnabled = prefs[Keys.LIVE_LOCATION_WEATHER] ?: true,
           weatherCondition = prefs[Keys.WEATHER] ?: "Clear",
+          locationCityLabel = prefs[Keys.LOCATION_CITY_LABEL] ?: "",
           scenicBackgroundIndex = prefs[Keys.SCENIC_INDEX] ?: 0,
           animatedBackgroundEnabled = prefs[Keys.ANIMATED_BG] ?: true,
-          visualizerSceneIndex = prefs[Keys.VIS_SCENE] ?: 0,
+          visualizerSceneIndex = prefs[Keys.VIS_SCENE] ?: 1,
           visualizerAutoChange = prefs[Keys.VIS_AUTO_CHANGE] ?: false,
           visualizerSensitivity = prefs[Keys.VIS_SENSITIVITY] ?: 1.45f,
           visualizerBassResponse = prefs[Keys.VIS_BASS] ?: 1.55f,
@@ -200,6 +223,11 @@ class MmsPreferences(private val context: Context) {
           eqTrebleBoost = prefs[Keys.EQ_TREBLE] ?: 0f,
           eqBalance = prefs[Keys.EQ_BALANCE] ?: 0f,
           eqPreampDb = prefs[Keys.EQ_PREAMP] ?: 0f,
+          aiEnhanceEnabled = prefs[Keys.AI_ENHANCE_ENABLED] ?: true,
+          aiEnhanceStrength = prefs[Keys.AI_ENHANCE_STRENGTH] ?: 0.72f,
+          audioReactiveEqEnabled = prefs[Keys.AUDIO_REACTIVE_EQ_ENABLED] ?: true,
+          audioRoutingOverride = prefs[Keys.AUDIO_ROUTING_OVERRIDE] ?: "AUTO",
+          onlineMusicLanguage = prefs[Keys.ONLINE_MUSIC_LANGUAGE] ?: "All",
           readerTheme =
             runCatching {
                 ReaderTheme.valueOf(prefs[Keys.READER_THEME] ?: ReaderTheme.MIDNIGHT.name)
@@ -223,7 +251,9 @@ class MmsPreferences(private val context: Context) {
       prefs[Keys.THEME_MODE] = next.themeMode.name
       prefs[Keys.ACCENT_STYLE] = next.accentStyle.name
       prefs[Keys.AUTO_SCENIC] = next.autoScenicByTimeWeather
+      prefs[Keys.LIVE_LOCATION_WEATHER] = next.liveLocationWeatherEnabled
       prefs[Keys.WEATHER] = next.weatherCondition
+      prefs[Keys.LOCATION_CITY_LABEL] = next.locationCityLabel
       prefs[Keys.SCENIC_INDEX] = next.scenicBackgroundIndex
       prefs[Keys.ANIMATED_BG] = next.animatedBackgroundEnabled
       prefs[Keys.VIS_SCENE] = next.visualizerSceneIndex
@@ -239,6 +269,11 @@ class MmsPreferences(private val context: Context) {
       prefs[Keys.EQ_TREBLE] = next.eqTrebleBoost
       prefs[Keys.EQ_BALANCE] = next.eqBalance
       prefs[Keys.EQ_PREAMP] = next.eqPreampDb
+      prefs[Keys.AI_ENHANCE_ENABLED] = next.aiEnhanceEnabled
+      prefs[Keys.AI_ENHANCE_STRENGTH] = next.aiEnhanceStrength
+      prefs[Keys.AUDIO_REACTIVE_EQ_ENABLED] = next.audioReactiveEqEnabled
+      prefs[Keys.AUDIO_ROUTING_OVERRIDE] = next.audioRoutingOverride
+      prefs[Keys.ONLINE_MUSIC_LANGUAGE] = next.onlineMusicLanguage
       prefs[Keys.READER_THEME] = next.readerTheme.name
       prefs[Keys.READER_FONT_SIZE] = next.readerFontSizeSp
       prefs[Keys.READER_FONT_FAMILY] = next.readerFontFamily

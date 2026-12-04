@@ -112,9 +112,34 @@ interface MmsDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAnnotation(annotation: BookAnnotationEntity)
 
+  @Query("DELETE FROM tracks WHERE (durationMs > 0 AND durationMs < :minDurationMs) OR (isOnline = 0 AND durationMs < :minDurationMs)")
+  suspend fun deleteShortTracks(minDurationMs: Long = MIN_SONG_DURATION_MS)
+
   @Query("DELETE FROM books WHERE id = :bookId")
   suspend fun deleteBookById(bookId: String)
 
   @Query("DELETE FROM book_annotations WHERE id = :id")
   suspend fun deleteAnnotation(id: Long)
+
+  @Query("SELECT * FROM videos WHERE isOnline = 0 ORDER BY addedAt DESC, title ASC")
+  fun observeOfflineVideos(): Flow<List<VideoEntity>>
+
+  @Query("SELECT * FROM videos WHERE isOnline = 1 ORDER BY addedAt DESC, title ASC")
+  fun observeOnlineVideos(): Flow<List<VideoEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertVideo(video: VideoEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertVideos(videos: List<VideoEntity>)
+
+  @Query("UPDATE videos SET lastPositionMs = :positionMs WHERE id = :videoId")
+  suspend fun updateVideoProgress(videoId: String, positionMs: Long)
+
+  @Query("UPDATE videos SET subtitleUri = :subtitleUri WHERE id = :videoId")
+  suspend fun updateVideoSubtitle(videoId: String, subtitleUri: String?)
+
+  @Query("DELETE FROM videos WHERE id = :videoId")
+  suspend fun deleteVideoById(videoId: String)
 }
+

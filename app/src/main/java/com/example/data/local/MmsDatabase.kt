@@ -13,8 +13,9 @@ import androidx.room.RoomDatabase
       PlaylistTrackCrossRef::class,
       BookEntity::class,
       BookAnnotationEntity::class,
+      VideoEntity::class,
     ],
-  version = 1,
+  version = 2,
   exportSchema = false,
 )
 abstract class MmsDatabase : RoomDatabase() {

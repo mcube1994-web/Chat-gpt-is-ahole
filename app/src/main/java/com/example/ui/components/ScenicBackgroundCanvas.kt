@@ -47,7 +47,7 @@ val SCENIC_SCENES = listOf(
   ScenicSceneMeta(6, "Cyberpunk Grid", "Neon • Synthwave", "scene_06.gif"),
   ScenicSceneMeta(7, "Forest Fireflies", "Twilight • Woods", "scene_07.gif"),
   ScenicSceneMeta(8, "Sakura Breeze", "Late Morning / Windy", "scene_08.gif"),
-  ScenicSceneMeta(9, "Winter Snowfall", "Weather • Snow", "scene_09.gif"),
+  ScenicSceneMeta(9, "Cold Snowfall", "Weather • Cold / Snow", "scene_09.gif"),
   ScenicSceneMeta(10, "Desert Crescent", "Dunes • Warm Night", "scene_10.gif"),
   ScenicSceneMeta(11, "Deep Abyss", "Ocean • Caustics", "scene_11.gif"),
   ScenicSceneMeta(12, "Volcanic Ember", "Thermal • Sparks", "scene_12.gif"),
@@ -62,15 +62,29 @@ fun resolveAutoScenicIndex(
   return when {
     weatherCondition.equals("Rainy", true) -> 4
     weatherCondition.equals("Storm", true) -> 13
-    weatherCondition.equals("Snow", true) -> 9
+    weatherCondition.equals("Cold", true) ||
+      weatherCondition.equals("Snow", true) ||
+      weatherCondition.equals("Winter", true) -> 9
+    weatherCondition.equals("Freezing", true) ||
+      weatherCondition.equals("Aurora", true) -> 5
     weatherCondition.equals("Windy", true) -> 8
     weatherCondition.equals("Cloudy", true) -> 14
+    weatherCondition.equals("Hot", true) ||
+      weatherCondition.equals("Summer", true) ||
+      weatherCondition.equals("Sunny", true) -> {
+      when (hourOfDay) {
+        in 5..10 -> 0  // Hot Summer Sunrise
+        in 11..15 -> 1 // Bright Sunlit Ocean Breeze
+        in 16..19 -> 2 // Warm Golden Sunset
+        else -> 10     // Warm Desert Crescent Night
+      }
+    }
     hourOfDay in 5..8 -> 0 // Early Morning Sunrise GIF
     hourOfDay in 9..11 -> 8 // Late Morning Sakura Breeze GIF
     hourOfDay in 12..15 -> 1 // Afternoon Ocean Breeze GIF
     hourOfDay in 16..18 -> 2 // Evening Golden Sunset GIF
     hourOfDay in 19..21 -> 3 // Night Starfield Galaxy GIF
-    else -> 5 // Late Night Arctic Aurora GIF
+    else -> 7 // Late Night Forest Fireflies GIF (no snow on clear/summer nights)
   }
 }
 

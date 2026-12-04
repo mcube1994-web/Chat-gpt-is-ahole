@@ -70,3 +70,22 @@ data class BookAnnotationEntity(
   val isHighlight: Boolean,
   val createdAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "videos")
+data class VideoEntity(
+  @PrimaryKey val id: String,
+  val title: String,
+  val mediaUri: String,
+  val artworkUri: String? = null,
+  val durationMs: Long = 0L,
+  val folder: String = "Device Videos",
+  val isOnline: Boolean = false,
+  val category: String = "Offline",
+  val resolutionLabel: String = "HD",
+  val subtitleUri: String? = null,
+  val lastPositionMs: Long = 0L,
+  val addedAt: Long = System.currentTimeMillis(),
+)
+
+const val MIN_SONG_DURATION_MS = 60_000L
+
