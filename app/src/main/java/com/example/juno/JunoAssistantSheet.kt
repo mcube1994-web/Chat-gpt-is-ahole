@@ -68,6 +68,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
 private val SAMPLE_COMMANDS = listOf(
+  "Hey Mike, hands-free mode",
+  "Hey Mike, play music",
   "Hey Juno, play music",
   "Play Enrique Iglesias",
   "Play my offline songs",
@@ -157,15 +159,15 @@ fun JunoAssistantSheet(
           }
           Spacer(Modifier.width(12.dp))
           Column {
-            Text("Hey Juno", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
+            Text("Voice Assistant (Mike / Juno)", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
             Text(
               text =
                 when (junoState.micMode) {
                   JunoMicMode.LISTENING_COMMAND -> "Listening for command..."
-                  JunoMicMode.WAKE_STANDBY -> "Wake Standby (\"Hey Juno\")"
+                  JunoMicMode.WAKE_STANDBY -> "Mic Standby (\"Hey Mike\" / \"Hey Juno\")"
                   JunoMicMode.EXECUTING -> "Executing in MMS..."
                   JunoMicMode.ERROR -> "Attention Needed"
-                  JunoMicMode.IDLE -> "Ready • Bengali, Hindi & English"
+                  JunoMicMode.IDLE -> "Ready • Say \"Hey Mike\" or \"Hey Juno\""
                 },
               style = MaterialTheme.typography.labelSmall,
               color = orbColor,
@@ -299,9 +301,9 @@ fun JunoAssistantSheet(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              Text("Background Wake Word (\"Hey Juno\")", style = MaterialTheme.typography.titleSmall, color = Color.White)
+              Text("Hands-Free Wake Mic (\"Hey Mike\" / \"Hey Juno\")", style = MaterialTheme.typography.titleSmall, color = Color.White)
               Text(
-                "Uses a microphone foreground service with persistent notification",
+                "Say \"Hey Mike, hands-free mode\" or \"Hey Juno, play music\" anytime",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.68f),
               )

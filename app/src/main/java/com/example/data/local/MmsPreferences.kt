@@ -21,6 +21,7 @@ enum class ThemeMode {
 }
 
 enum class AccentStyle(val label: String) {
+  ROYAL_GOLD("Royal Gold"),
   INDIGO_PULSE("Indigo Pulse"),
   EMERALD_AURORA("Emerald Aurora"),
   CRIMSON_VELVET("Crimson Velvet"),
@@ -50,7 +51,7 @@ enum class VisualizerPreset(
 
 data class MmsSettings(
   val themeMode: ThemeMode = ThemeMode.DARK,
-  val accentStyle: AccentStyle = AccentStyle.INDIGO_PULSE,
+  val accentStyle: AccentStyle = AccentStyle.ROYAL_GOLD,
   val autoScenicByTimeWeather: Boolean = true,
   val liveLocationWeatherEnabled: Boolean = true,
   val weatherCondition: String = "Clear",
@@ -88,6 +89,8 @@ data class MmsSettings(
   val lastBookId: String = "",
   val musicFolderTreeUri: String = "",
   val movieGatewayUrl: String = "https://archive.org/details/feature_films",
+  val hasCompletedHandsFreeOnboarding: Boolean = false,
+  val handsFreeVoiceWakePreferred: Boolean = false,
 )
 
 class MmsPreferences(private val context: Context) {
@@ -131,6 +134,8 @@ class MmsPreferences(private val context: Context) {
     val LAST_BOOK = stringPreferencesKey("last_book")
     val MUSIC_FOLDER_URI = stringPreferencesKey("music_folder_uri")
     val MOVIE_GATEWAY_URL = stringPreferencesKey("movie_gateway_url")
+    val HANDS_FREE_ONBOARDING_DONE = booleanPreferencesKey("hands_free_onboarding_done")
+    val HANDS_FREE_VOICE_WAKE_PREF = booleanPreferencesKey("hands_free_voice_wake_pref")
   }
 
   val settingsFlow: Flow<MmsSettings> =
@@ -140,8 +145,8 @@ class MmsPreferences(private val context: Context) {
           runCatching { ThemeMode.valueOf(p[Keys.THEME_MODE] ?: ThemeMode.DARK.name) }
             .getOrDefault(ThemeMode.DARK),
         accentStyle =
-          runCatching { AccentStyle.valueOf(p[Keys.ACCENT_STYLE] ?: AccentStyle.INDIGO_PULSE.name) }
-            .getOrDefault(AccentStyle.INDIGO_PULSE),
+          runCatching { AccentStyle.valueOf(p[Keys.ACCENT_STYLE] ?: AccentStyle.ROYAL_GOLD.name) }
+            .getOrDefault(AccentStyle.ROYAL_GOLD),
         autoScenicByTimeWeather = p[Keys.AUTO_SCENIC] ?: true,
         liveLocationWeatherEnabled = p[Keys.LIVE_LOCATION_WEATHER] ?: true,
         weatherCondition = p[Keys.WEATHER] ?: "Clear",
@@ -185,6 +190,8 @@ class MmsPreferences(private val context: Context) {
         lastBookId = p[Keys.LAST_BOOK] ?: "",
         musicFolderTreeUri = p[Keys.MUSIC_FOLDER_URI] ?: "",
         movieGatewayUrl = p[Keys.MOVIE_GATEWAY_URL] ?: "https://archive.org/details/feature_films",
+        hasCompletedHandsFreeOnboarding = p[Keys.HANDS_FREE_ONBOARDING_DONE] ?: false,
+        handsFreeVoiceWakePreferred = p[Keys.HANDS_FREE_VOICE_WAKE_PREF] ?: false,
       )
     }
 
@@ -197,9 +204,9 @@ class MmsPreferences(private val context: Context) {
               .getOrDefault(ThemeMode.DARK),
           accentStyle =
             runCatching {
-                AccentStyle.valueOf(prefs[Keys.ACCENT_STYLE] ?: AccentStyle.INDIGO_PULSE.name)
+                AccentStyle.valueOf(prefs[Keys.ACCENT_STYLE] ?: AccentStyle.ROYAL_GOLD.name)
               }
-              .getOrDefault(AccentStyle.INDIGO_PULSE),
+              .getOrDefault(AccentStyle.ROYAL_GOLD),
           autoScenicByTimeWeather = prefs[Keys.AUTO_SCENIC] ?: true,
           liveLocationWeatherEnabled = prefs[Keys.LIVE_LOCATION_WEATHER] ?: true,
           weatherCondition = prefs[Keys.WEATHER] ?: "Clear",
@@ -246,6 +253,8 @@ class MmsPreferences(private val context: Context) {
           musicFolderTreeUri = prefs[Keys.MUSIC_FOLDER_URI] ?: "",
           movieGatewayUrl =
             prefs[Keys.MOVIE_GATEWAY_URL] ?: "https://archive.org/details/feature_films",
+          hasCompletedHandsFreeOnboarding = prefs[Keys.HANDS_FREE_ONBOARDING_DONE] ?: false,
+          handsFreeVoiceWakePreferred = prefs[Keys.HANDS_FREE_VOICE_WAKE_PREF] ?: false,
         )
       val next = block(cur)
       prefs[Keys.THEME_MODE] = next.themeMode.name
@@ -287,6 +296,8 @@ class MmsPreferences(private val context: Context) {
       prefs[Keys.LAST_BOOK] = next.lastBookId
       prefs[Keys.MUSIC_FOLDER_URI] = next.musicFolderTreeUri
       prefs[Keys.MOVIE_GATEWAY_URL] = next.movieGatewayUrl
+      prefs[Keys.HANDS_FREE_ONBOARDING_DONE] = next.hasCompletedHandsFreeOnboarding
+      prefs[Keys.HANDS_FREE_VOICE_WAKE_PREF] = next.handsFreeVoiceWakePreferred
     }
   }
 }

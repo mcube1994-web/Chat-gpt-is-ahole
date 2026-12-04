@@ -89,6 +89,8 @@ import com.example.ui.components.MmsRoute
 import com.example.ui.components.SCENIC_SCENES
 import com.example.ui.components.ScenicGifThumbnail
 import com.example.ui.components.resolveTimeOfDayPeriod
+import com.example.ui.theme.RoyalChampagne
+import com.example.ui.theme.RoyalGold
 
 @Composable
 fun HomeScreen(
@@ -138,34 +140,55 @@ fun HomeScreen(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Surface(
-          shape = RoundedCornerShape(14.dp),
-          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-          modifier = Modifier.size(44.dp).border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)),
+        Box(
+          modifier =
+            Modifier.size(46.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(
+                Brush.linearGradient(
+                  listOf(RoyalGold.copy(alpha = 0.28f), MaterialTheme.colorScheme.primaryContainer)
+                )
+              )
+              .border(1.25.dp, Brush.linearGradient(listOf(RoyalChampagne, RoyalGold)), RoundedCornerShape(14.dp)),
+          contentAlignment = Alignment.Center,
         ) {
-          Box(contentAlignment = Alignment.Center) {
-            Text(
-              text = "m²s",
-              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-              color = MaterialTheme.colorScheme.primary,
-            )
-          }
+          Text(
+            text = "m²s",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = RoyalChampagne,
+          )
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = "MMS Royal Studio",
+              style = MaterialTheme.typography.headlineSmall,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = RoyalGold.copy(alpha = 0.18f),
+              modifier = Modifier.border(1.dp, RoyalGold.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+            ) {
+              Text(
+                text = "VIP",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = RoyalChampagne,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+              )
+            }
+          }
           Text(
-            text = "MMS Studio",
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onBackground,
-          )
-          Text(
-            text = "Music • Movies • Books • Story Voice",
+            text = "360° AI Audio • 4K HDR+ Cinema • Story Voice",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
         IconButton(onClick = onOpenJuno, modifier = Modifier.testTag("home_juno_button")) {
-          Icon(Icons.Rounded.Mic, contentDescription = "Hey Juno Voice Assistant", tint = Color(0xFF38BDF8))
+          Icon(Icons.Rounded.Mic, contentDescription = "Voice Assistant (Mike / Juno)", tint = RoyalGold)
         }
         IconButton(onClick = { showSearchDialog = true }, modifier = Modifier.testTag("home_search_button")) {
           Icon(Icons.Rounded.Search, contentDescription = "Search MMS")
@@ -339,6 +362,91 @@ fun HomeScreen(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
+            }
+          }
+        }
+      }
+    }
+
+    // 2B. Royal Concierge Hero Card — 1-Tap Instant AI Radio / Resume + Hands-Free Voice
+    item {
+      val heroTrack = recentlyPlayed.firstOrNull() ?: aiSuggestedTracks.firstOrNull() ?: trendingMusic.firstOrNull()
+      val period = resolveTimeOfDayPeriod()
+      Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = Color.Transparent,
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+              Brush.linearGradient(
+                listOf(Color(0xFF1A1426), Color(0xFF0E172B), Color(0xFF191207))
+              )
+            )
+            .border(
+              width = 1.2.dp,
+              brush = Brush.linearGradient(listOf(RoyalGold.copy(alpha = 0.75f), Color(0xFF38BDF8).copy(alpha = 0.45f))),
+              shape = RoundedCornerShape(22.dp),
+            )
+            .clickable {
+              if (aiSuggestedTracks.isNotEmpty()) onPlayAiMix(0)
+              else if (heroTrack != null) onPlayTracks(trendingMusic.ifEmpty { offlineTracks }, 0)
+              else onNavigate(MmsRoute.ONLINE_MUSIC)
+            }
+            .testTag("home_royal_concierge_card"),
+      ) {
+        Row(
+          modifier = Modifier.padding(14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier.size(54.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Brush.radialGradient(listOf(RoyalGold.copy(alpha = 0.35f), Color(0xFF1E1B4B)))),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (heroTrack?.artworkUri != null) {
+              AsyncImage(
+                model = heroTrack.artworkUri,
+                contentDescription = heroTrack.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+              )
+            } else {
+              Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoyalChampagne, modifier = Modifier.size(26.dp))
+            }
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "$period Royal Lounge",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = RoyalChampagne,
+            )
+            Text(
+              text = heroTrack?.title ?: "Launch AI 360° Surround Mix",
+              style = MaterialTheme.typography.titleMedium,
+              color = Color.White,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "Instant Next-Song Buffer • 10-Band AI EQ • Say \"Hey Mike\"",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color(0xFFCBD5E1),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Surface(
+            shape = CircleShape,
+            color = RoyalGold,
+            modifier = Modifier.size(42.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(Icons.Rounded.PlayArrow, contentDescription = "Start Royal Mix", tint = Color(0xFF140E02), modifier = Modifier.size(24.dp))
             }
           }
         }

@@ -29,6 +29,7 @@ import com.example.audio.EqualizerController
 import com.example.audio.PcmAnalyzerAudioProcessor
 import java.io.File
 
+@OptIn(UnstableApi::class)
 object SharedAudioEngine {
   val pcmAnalyzer = PcmAnalyzerAudioProcessor()
   val equalizerController = EqualizerController(pcmAnalyzer)
@@ -36,7 +37,6 @@ object SharedAudioEngine {
   private var audioCache: SimpleCache? = null
   private var cacheDataSourceFactory: CacheDataSource.Factory? = null
 
-  @OptIn(UnstableApi::class)
   @Synchronized
   fun getOrCreateCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
     cacheDataSourceFactory?.let { return it }

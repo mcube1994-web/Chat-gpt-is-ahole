@@ -35,9 +35,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
 import coil.compose.AsyncImage
 import com.example.media.PlaybackUiState
 import com.example.tts.StoryVoiceState
+import com.example.ui.theme.RoyalGold
 
 @Composable
 fun MiniPlayerBar(
@@ -104,11 +107,16 @@ fun MiniPlayerBar(
     if (track != null) {
       Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         tonalElevation = 8.dp,
         modifier =
           Modifier.fillMaxWidth()
             .padding(horizontal = 12.dp)
+            .border(
+              width = 1.dp,
+              brush = Brush.horizontalGradient(listOf(RoyalGold.copy(alpha = 0.55f), MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f))),
+              shape = RoundedCornerShape(18.dp),
+            )
             .clickable { onOpenMusicPlayer() },
       ) {
         Column {

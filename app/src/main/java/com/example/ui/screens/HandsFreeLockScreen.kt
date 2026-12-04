@@ -87,6 +87,8 @@ fun HandsFreeLockScreen(
   activeScenicIndex: Int,
   isTouchLocked: Boolean = false,
   autoAnnounce: Boolean = false,
+  isWakeActive: Boolean = false,
+  onToggleWakeMic: () -> Unit = {},
   onSetTouchLocked: (Boolean) -> Unit = {},
   onSetAutoAnnounce: (Boolean) -> Unit = {},
   onBack: () -> Unit,
@@ -272,6 +274,37 @@ fun HandsFreeLockScreen(
               leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
               label = { Text("Voice") },
             )
+          }
+          Spacer(Modifier.height(8.dp))
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = if (isWakeActive) Color(0xFF10B981).copy(alpha = 0.2f) else Color(0xFF06B6D4).copy(alpha = 0.18f),
+            modifier =
+              Modifier.border(
+                1.dp,
+                if (isWakeActive) Color(0xFF34D399).copy(alpha = 0.6f) else Color(0xFF38BDF8).copy(alpha = 0.55f),
+                RoundedCornerShape(16.dp),
+              ).clickable { onToggleWakeMic() }.testTag("handsfree_mic_guide_chip"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                Icons.Rounded.Mic,
+                contentDescription = null,
+                tint = if (isWakeActive) Color(0xFF34D399) else Color(0xFF38BDF8),
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text =
+                  if (isWakeActive) "Mic On • Call \"Hey Mike\" or \"Hey Juno\""
+                  else "Tap to Enable Mic • Call \"Hey Mike\" / \"Hey Juno\"",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+              )
+            }
           }
         }
       }

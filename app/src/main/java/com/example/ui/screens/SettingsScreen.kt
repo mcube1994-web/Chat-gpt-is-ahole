@@ -51,6 +51,8 @@ fun SettingsScreen(
   onSyncLocationWeather: () -> Unit = {},
   onScanFolder: (Uri) -> Unit,
   onOpenEqualizer: () -> Unit,
+  onToggleHandsFreeWake: (Boolean) -> Unit = {},
+  onShowHandsFreeGuide: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val folderPicker =
@@ -211,9 +213,15 @@ fun SettingsScreen(
       }
     }
 
-    // Playback
+    // Playback & Hands-Free Voice
     item {
-      SettingsCard("Playback Preferences") {
+      SettingsCard("Playback & Hands-Free Voice") {
+        SettingsToggleRow("Always-Ready Wake Mic (\"Hey Mike\" / \"Hey Juno\")", settings.handsFreeVoiceWakePreferred) { v ->
+          onToggleHandsFreeWake(v)
+        }
+        Button(onClick = onShowHandsFreeGuide, modifier = Modifier.fillMaxWidth()) {
+          Text("How to Call Hands-Free Mode (\"Hey Mike\" / \"Hey Juno\")")
+        }
         SettingsToggleRow("Background Playback Service", settings.backgroundPlayback) { v ->
           onUpdateSettings { it.copy(backgroundPlayback = v) }
         }

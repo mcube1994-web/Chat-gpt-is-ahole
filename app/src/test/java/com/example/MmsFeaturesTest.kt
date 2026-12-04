@@ -145,6 +145,23 @@ class MmsFeaturesTest {
     val hiVol = com.example.juno.JunoCommandParser.parse("वॉल्यूम बढ़ाओ")
     assertEquals("hi", hiVol.detectedLanguage)
     assertEquals(com.example.juno.JunoIntent.VolumeUp, hiVol.intent)
+
+    // Hey Mike wake & hands-free triggers + 1st-launch defaults
+    val mikeWake = com.example.juno.JunoCommandParser.parse("Hey Mike")
+    assertTrue(mikeWake.hasWakeWord)
+    assertEquals(com.example.juno.JunoIntent.WakeOnly, mikeWake.intent)
+
+    val mikeHandsFree = com.example.juno.JunoCommandParser.parse("Hey Mike, hands-free mode")
+    assertTrue(mikeHandsFree.hasWakeWord)
+    assertEquals(com.example.juno.JunoIntent.OpenHandsFree, mikeHandsFree.intent)
+
+    val embeddedMike = com.example.juno.JunoCommandParser.parse("Please hey mike next song")
+    assertTrue(embeddedMike.hasWakeWord)
+    assertEquals(com.example.juno.JunoIntent.NextSong, embeddedMike.intent)
+
+    val defaults = com.example.data.local.MmsSettings()
+    assertFalse(defaults.hasCompletedHandsFreeOnboarding)
+    assertFalse(defaults.handsFreeVoiceWakePreferred)
   }
 
   @Test

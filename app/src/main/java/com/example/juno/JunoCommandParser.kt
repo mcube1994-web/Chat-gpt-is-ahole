@@ -42,8 +42,11 @@ object JunoCommandParser {
   private val WAKE_PREFIXES = listOf(
     "hey juno", "hi juno", "ok juno", "okay juno", "hello juno", "juno",
     "hey zuno", "ok zuno", "hey you know",
+    "hey mike", "hi mike", "ok mike", "okay mike", "hello mike", "mike",
     "হে জুনো", "হাই জুনো", "ওকে জুনো", "হ্যালো জুনো", "জুনো",
+    "হে মাইক", "হাই মাইক", "ওকে মাইক", "হ্যালো মাইক",
     "हे जूनो", "हाय जूनो", "ओके जूनो", "हेलो जूनो", "जूनो",
+    "हे माइक", "हाय माइक", "ओके माइक", "हेलो माइक",
   )
 
   fun detectLanguage(text: String): String {
@@ -61,7 +64,10 @@ object JunoCommandParser {
     val norm = normalize(raw)
     return WAKE_PREFIXES.any { prefix ->
       norm == prefix || norm.startsWith("$prefix ") || norm.startsWith("$prefix,")
-    }
+    } ||
+      listOf("hey juno", "ok juno", "hey mike", "ok mike").any { phrase ->
+        " $norm ".contains(" $phrase ")
+      }
   }
 
   fun parse(rawInput: String): JunoParsedResult {
@@ -84,6 +90,20 @@ object JunoCommandParser {
           if (idx >= 0) cleaned.substring(idx + normPrefix.length).trimStart(' ', ',', ':', '.', '!', '-', '।')
           else norm.removePrefix(normPrefix).trim()
         break
+      }
+    }
+
+    if (!hasWake) {
+      for (phrase in listOf("hey juno", "ok juno", "hey mike", "ok mike")) {
+        val idx = norm.indexOf(phrase)
+        if (idx >= 0 && (idx == 0 || norm[idx - 1] == ' ')) {
+          hasWake = true
+          val rawIdx = cleaned.lowercase().indexOf(phrase)
+          cmd =
+            if (rawIdx >= 0) cleaned.substring(rawIdx + phrase.length).trimStart(' ', ',', ':', '.', '!', '-', '।')
+            else norm.substring(idx + phrase.length).trim()
+          break
+        }
       }
     }
 
@@ -141,7 +161,9 @@ object JunoCommandParser {
 
     if (matchesAny(
         lc,
-        "hands free", "hands-free", "open hands free", "lock screen mode",
+        "hands free", "hands-free", "handfree", "hand free", "open hands free",
+        "hands free mode", "handfree mode", "start hands free", "enable hands free",
+        "lock screen mode",
         "হ্যান্ডস ফ্রি", "লক স্ক্রিন", "हैंड्स फ्री", "लॉक स्क्रीन",
       )
     ) {

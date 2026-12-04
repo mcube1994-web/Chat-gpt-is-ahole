@@ -53,6 +53,7 @@ import com.example.juno.JunoAssistantSheet
 import com.example.juno.JunoCoordinator
 import com.example.tts.StoryVoiceEngine
 import com.example.ui.MmsViewModel
+import com.example.ui.components.HandsFreeOnboardingDialog
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.MmsNavigationBubble
 import com.example.ui.components.MmsRoute
@@ -126,6 +127,10 @@ fun MmsAppRoot(vm: MmsViewModel) {
   val unifiedSearch by vm.unifiedOnlineSearch.collectAsStateWithLifecycle()
   var pendingMovieToPlay by remember { mutableStateOf<com.example.data.local.VideoEntity?>(null) }
 
+  val settingsLoaded by vm.settingsLoaded.collectAsStateWithLifecycle()
+  var showHandsFreeGuideManual by remember { mutableStateOf(false) }
+  var pendingOpenHandsFreeAfterMic by remember { mutableStateOf(false) }
+
   // Request POST_NOTIFICATIONS on Android 13+ for foreground playback & Story Voice notifications
   val notifLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -138,6 +143,69 @@ fun MmsAppRoot(vm: MmsViewModel) {
         vm.showMessage("Location declined — using device time & manual weather")
       }
     }
+
+  val navController = rememberNavController()
+  val backStackEntry by navController.currentBackStackEntryAsState()
+  val currentRoute = backStackEntry?.destination?.route ?: MmsRoute.HOME.name
+
+  fun navigateTo(route: MmsRoute) {
+    val target = if (route == MmsRoute.SOUND_ENV) MmsRoute.EQUALIZER.name else route.name
+    if (currentRoute != target) {
+      navController.navigate(target) {
+        launchSingleTop = true
+      }
+    }
+  }
+
+  val handsFreeMicLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      JunoCoordinator.refreshPermissionsAndAvailability()
+      if (granted) {
+        val started = JunoCoordinator.enableBackgroundWake(true)
+        vm.updateSettings {
+          it.copy(
+            hasCompletedHandsFreeOnboarding = true,
+            handsFreeVoiceWakePreferred = started,
+          )
+        }
+        vm.showMessage("Mic enabled! Say \"Hey Mike\" or \"Hey Juno\" for Hands-Free Mode")
+        if (pendingOpenHandsFreeAfterMic) {
+          navigateTo(MmsRoute.HANDS_FREE)
+        }
+      } else {
+        vm.updateSettings {
+          it.copy(
+            hasCompletedHandsFreeOnboarding = true,
+            handsFreeVoiceWakePreferred = false,
+          )
+        }
+        vm.showMessage("Microphone permission needed for voice wake. Enable anytime via Voice Assistant.")
+      }
+      pendingOpenHandsFreeAfterMic = false
+      showHandsFreeGuideManual = false
+    }
+
+  fun enableHandsFreeAndMic(openHandsFreeScreen: Boolean) {
+    val hasMic =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    if (hasMic) {
+      val started = JunoCoordinator.enableBackgroundWake(true)
+      vm.updateSettings {
+        it.copy(
+          hasCompletedHandsFreeOnboarding = true,
+          handsFreeVoiceWakePreferred = started,
+        )
+      }
+      vm.showMessage("Mic & Hands-Free ready — say \"Hey Mike\" or \"Hey Juno\"")
+      showHandsFreeGuideManual = false
+      if (openHandsFreeScreen) {
+        navigateTo(MmsRoute.HANDS_FREE)
+      }
+    } else {
+      pendingOpenHandsFreeAfterMic = openHandsFreeScreen
+      handsFreeMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+  }
 
   fun requestLiveLocationSync() {
     if (com.example.data.remote.LocationWeatherRepository.hasLocationPermission(context)) {
@@ -154,10 +222,6 @@ fun MmsAppRoot(vm: MmsViewModel) {
       }
     }
   }
-
-  val navController = rememberNavController()
-  val backStackEntry by navController.currentBackStackEntryAsState()
-  val currentRoute = backStackEntry?.destination?.route ?: MmsRoute.HOME.name
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(statusBanner) {
@@ -212,11 +276,13 @@ fun MmsAppRoot(vm: MmsViewModel) {
     JunoCoordinator.init(context)
   }
 
-  fun navigateTo(route: MmsRoute) {
-    val target = if (route == MmsRoute.SOUND_ENV) MmsRoute.EQUALIZER.name else route.name
-    if (currentRoute != target) {
-      navController.navigate(target) {
-        launchSingleTop = true
+  LaunchedEffect(settingsLoaded) {
+    if (settingsLoaded && settings.handsFreeVoiceWakePreferred) {
+      JunoCoordinator.init(context)
+      val hasMic =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+      if (hasMic && !junoState.backgroundWakeEnabled) {
+        JunoCoordinator.enableBackgroundWake(true)
       }
     }
   }
@@ -402,6 +468,14 @@ fun MmsAppRoot(vm: MmsViewModel) {
               activeScenicIndex = activeScenicIndex,
               isTouchLocked = handsFreeTouchLocked,
               autoAnnounce = handsFreeAutoAnnounce,
+              isWakeActive = junoState.backgroundWakeEnabled,
+              onToggleWakeMic = {
+                if (junoState.backgroundWakeEnabled) {
+                  showJunoSheet = true
+                } else {
+                  enableHandsFreeAndMic(openHandsFreeScreen = false)
+                }
+              },
               onSetTouchLocked = { vm.setHandsFreeTouchLocked(it) },
               onSetAutoAnnounce = { vm.setHandsFreeAutoAnnounce(it) },
               onBack = { navController.popBackStack() },
@@ -596,6 +670,15 @@ fun MmsAppRoot(vm: MmsViewModel) {
               onSyncLocationWeather = { requestLiveLocationSync() },
               onScanFolder = { vm.scanAudioFolderTree(it) },
               onOpenEqualizer = { navigateTo(MmsRoute.EQUALIZER) },
+              onToggleHandsFreeWake = { enable ->
+                if (enable) {
+                  enableHandsFreeAndMic(openHandsFreeScreen = false)
+                } else {
+                  JunoCoordinator.enableBackgroundWake(false)
+                  vm.updateSettings { it.copy(handsFreeVoiceWakePreferred = false) }
+                }
+              },
+              onShowHandsFreeGuide = { showHandsFreeGuideManual = true },
             )
           }
         }
@@ -611,13 +694,32 @@ fun MmsAppRoot(vm: MmsViewModel) {
         )
       }
 
+      // 1st-launch Hands-Free Mode prompt + Mic activation + "How to Call Him" guide
+      if ((settingsLoaded && !settings.hasCompletedHandsFreeOnboarding) || showHandsFreeGuideManual) {
+        HandsFreeOnboardingDialog(
+          onEnableHandsFreeAndMic = { enableHandsFreeAndMic(openHandsFreeScreen = true) },
+          onSkip = {
+            vm.updateSettings {
+              it.copy(
+                hasCompletedHandsFreeOnboarding = true,
+                handsFreeVoiceWakePreferred = false,
+              )
+            }
+            showHandsFreeGuideManual = false
+          },
+        )
+      }
+
       if (showJunoSheet) {
         JunoAssistantSheet(
           junoState = junoState,
           onDismiss = { showJunoSheet = false },
           onStartListen = { JunoCoordinator.startSingleCommandListen() },
           onStopListen = { JunoCoordinator.stopAllListening() },
-          onToggleBackgroundWake = { enable -> JunoCoordinator.enableBackgroundWake(enable) },
+          onToggleBackgroundWake = { enable ->
+            val ok = JunoCoordinator.enableBackgroundWake(enable)
+            vm.updateSettings { it.copy(handsFreeVoiceWakePreferred = enable && ok) }
+          },
           onSelectLanguage = { opt -> JunoCoordinator.setLanguageOption(opt) },
           onToggleVoiceReply = { enabled -> JunoCoordinator.setVoiceReplyEnabled(enabled) },
           onSubmitCommand = { cmd -> JunoCoordinator.submitTextCommand(cmd, triggeredByVoice = false) },

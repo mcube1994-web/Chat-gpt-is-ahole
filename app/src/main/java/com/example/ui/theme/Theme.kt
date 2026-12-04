@@ -24,6 +24,7 @@ fun MmsTheme(
 
   val primaryAccent =
     when (accentStyle) {
+      AccentStyle.ROYAL_GOLD -> RoyalGold
       AccentStyle.INDIGO_PULSE -> IndigoElectric
       AccentStyle.EMERALD_AURORA -> EmeraldAurora
       AccentStyle.CRIMSON_VELVET -> CrimsonVelvet
@@ -33,6 +34,7 @@ fun MmsTheme(
 
   val secondaryAccent =
     when (accentStyle) {
+      AccentStyle.ROYAL_GOLD -> CyanPrism
       AccentStyle.INDIGO_PULSE -> CyanPrism
       AccentStyle.EMERALD_AURORA -> IndigoLight
       AccentStyle.CRIMSON_VELVET -> AmberSolar
@@ -40,25 +42,28 @@ fun MmsTheme(
       AccentStyle.CYAN_PRISM -> VioletNebula
     }
 
+  val primaryContentColor =
+    if (accentStyle == AccentStyle.ROYAL_GOLD) Color(0xFF140E02) else Color.White
+
   val colorScheme =
     if (useDark) {
       darkColorScheme(
         primary = primaryAccent,
-        onPrimary = Color.White,
+        onPrimary = primaryContentColor,
         primaryContainer = primaryAccent.copy(alpha = 0.22f),
         onPrimaryContainer = Color.White,
         secondary = secondaryAccent,
         onSecondary = Color.White,
         secondaryContainer = secondaryAccent.copy(alpha = 0.18f),
         onSecondaryContainer = TextPrimaryDark,
-        tertiary = VioletNebula,
+        tertiary = if (accentStyle == AccentStyle.ROYAL_GOLD) RoyalChampagne else VioletNebula,
         background = ObsidianNight,
         onBackground = TextPrimaryDark,
         surface = DeepSlate,
         onSurface = TextPrimaryDark,
         surfaceVariant = CardSlate,
         onSurfaceVariant = TextSecondaryDark,
-        outline = BorderSlate,
+        outline = if (accentStyle == AccentStyle.ROYAL_GOLD) RoyalGold.copy(alpha = 0.36f) else BorderSlate,
       )
     } else {
       lightColorScheme(

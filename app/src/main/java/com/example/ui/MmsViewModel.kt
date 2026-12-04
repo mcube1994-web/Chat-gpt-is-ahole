@@ -64,6 +64,9 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
   val prefs = MmsPreferences(application)
   val repository = MmsRepository(application, db.mmsDao())
 
+  private val _settingsLoaded = MutableStateFlow(false)
+  val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
+
   val settings: StateFlow<MmsSettings> =
     prefs.settingsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, MmsSettings())
 
@@ -221,6 +224,7 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
         if (s.ttsPreferredVoiceName.isNotBlank()) {
           StoryVoiceEngine.selectVoice(s.ttsPreferredVoiceName)
         }
+        _settingsLoaded.value = true
       }
     }
     // Purge any cached short tracks (< 1 min) and excluded books before loading catalogs

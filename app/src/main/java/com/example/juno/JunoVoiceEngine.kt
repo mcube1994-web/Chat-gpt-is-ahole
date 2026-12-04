@@ -46,7 +46,7 @@ data class JunoUiState(
   val backgroundWakeEnabled: Boolean = false,
   val languageOption: JunoLanguageOption = JunoLanguageOption.AUTO,
   val lastTranscript: String = "",
-  val lastStatusMessage: String = "Tap Mic or say \"Hey Juno\" to start",
+  val lastStatusMessage: String = "Tap Mic or say \"Hey Mike\" / \"Hey Juno\" to start",
   val lastActionSucceeded: Boolean? = null,
   val isVoiceReplyEnabled: Boolean = true,
 )
@@ -279,7 +279,7 @@ object JunoCoordinator {
         _state.value.copy(
           backgroundWakeEnabled = true,
           micMode = JunoMicMode.WAKE_STANDBY,
-          lastStatusMessage = "Hey Juno standby active (no audio recorded)",
+          lastStatusMessage = "Mic Standby active — say \"Hey Mike\" or \"Hey Juno\"",
           lastActionSucceeded = true,
         )
       return true
@@ -319,7 +319,7 @@ object JunoCoordinator {
       _state.value =
         _state.value.copy(
           lastTranscript = rawPhrase,
-          lastStatusMessage = "Hey Juno heard! Listening for command...",
+          lastStatusMessage = "Heard you! Listening for command...",
           lastActionSucceeded = true,
         )
       startSingleCommandListen()
