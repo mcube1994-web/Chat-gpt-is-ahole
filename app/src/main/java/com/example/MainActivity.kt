@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -79,18 +80,39 @@ import java.util.Calendar
 private const val ROUTE_READER = "READER"
 
 class MainActivity : ComponentActivity() {
+  private val pendingRouteState = mutableStateOf<String?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    pendingRouteState.value = intent?.getStringExtra(com.example.media.PlaybackService.EXTRA_OPEN_ROUTE)
     setContent {
       val vm: MmsViewModel = viewModel()
-      MmsAppRoot(vm = vm)
+      val requestedRoute by pendingRouteState
+      MmsAppRoot(
+        vm = vm,
+        requestedRoute = requestedRoute,
+        onConsumeRequestedRoute = { pendingRouteState.value = null },
+      )
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    val target = intent.getStringExtra(com.example.media.PlaybackService.EXTRA_OPEN_ROUTE)
+    if (!target.isNullOrBlank()) {
+      pendingRouteState.value = target
     }
   }
 }
 
 @Composable
-fun MmsAppRoot(vm: MmsViewModel) {
+fun MmsAppRoot(
+  vm: MmsViewModel,
+  requestedRoute: String? = null,
+  onConsumeRequestedRoute: () -> Unit = {},
+) {
   val context = LocalContext.current
   val settings by vm.settings.collectAsStateWithLifecycle()
   val offlineTracks by vm.offlineTracks.collectAsStateWithLifecycle()
@@ -155,6 +177,15 @@ fun MmsAppRoot(vm: MmsViewModel) {
         launchSingleTop = true
       }
     }
+  }
+
+  LaunchedEffect(requestedRoute) {
+    val routeName = requestedRoute ?: return@LaunchedEffect
+    val match = MmsRoute.entries.firstOrNull { it.name == routeName }
+    if (match != null) {
+      navigateTo(match)
+    }
+    onConsumeRequestedRoute()
   }
 
   val handsFreeMicLauncher =

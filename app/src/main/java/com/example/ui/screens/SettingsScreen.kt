@@ -155,6 +155,12 @@ fun SettingsScreen(
         Button(onClick = onOpenEqualizer, modifier = Modifier.fillMaxWidth()) {
           Text("Open Equalizer & Dolby Atmos FX")
         }
+        SettingsToggleRow(
+          "Notification Shade Live Visualizer (No Album Art)",
+          settings.notificationVisualizerEnabled,
+        ) { v ->
+          onUpdateSettings { it.copy(notificationVisualizerEnabled = v) }
+        }
         Text("Visualizer Sensitivity: ${String.format("%.2fx", settings.visualizerSensitivity)}", style = MaterialTheme.typography.labelSmall)
         Slider(
           value = settings.visualizerSensitivity,

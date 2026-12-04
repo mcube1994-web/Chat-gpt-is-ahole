@@ -474,4 +474,32 @@ class MmsFeaturesTest {
       )
     assertTrue(seqNext.isNotEmpty())
   }
+
+  @Test
+  fun notificationVisualizerRenderer_rendersPureSpectrumAndWaveformWithoutAlbumArt() {
+    assertTrue(com.example.data.local.MmsSettings().notificationVisualizerEnabled)
+
+    val engine = FftEngine(2048)
+    val pcm = FloatArray(2048) { i -> (sin(2.0 * PI * 180.0 * i / 44100.0) * 0.85).toFloat() }
+    val snap = engine.processPcm(pcm, 44100, isPlaying = true)
+
+    val wide = com.example.media.NotificationVisualizerRenderer.renderWideBanner(snap, isPlaying = true, phase = 0.7f)
+    assertEquals(840, wide.width)
+    assertEquals(260, wide.height)
+
+    // Verify rendered canvas contains non-background bright visualizer pixels
+    var nonBgCount = 0
+    for (x in 28 until 800 step 12) {
+      for (y in 24 until 240 step 8) {
+        if (wide.getPixel(x, y) != android.graphics.Color.rgb(6, 8, 17)) {
+          nonBgCount++
+        }
+      }
+    }
+    assertTrue(nonBgCount > 50)
+
+    val square = com.example.media.NotificationVisualizerRenderer.renderSquareBadge(snap, isPlaying = true, phase = 1.1f)
+    assertEquals(360, square.width)
+    assertEquals(360, square.height)
+  }
 }

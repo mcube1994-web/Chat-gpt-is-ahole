@@ -91,6 +91,7 @@ data class MmsSettings(
   val movieGatewayUrl: String = "https://archive.org/details/feature_films",
   val hasCompletedHandsFreeOnboarding: Boolean = false,
   val handsFreeVoiceWakePreferred: Boolean = false,
+  val notificationVisualizerEnabled: Boolean = true,
 )
 
 class MmsPreferences(private val context: Context) {
@@ -136,6 +137,7 @@ class MmsPreferences(private val context: Context) {
     val MOVIE_GATEWAY_URL = stringPreferencesKey("movie_gateway_url")
     val HANDS_FREE_ONBOARDING_DONE = booleanPreferencesKey("hands_free_onboarding_done")
     val HANDS_FREE_VOICE_WAKE_PREF = booleanPreferencesKey("hands_free_voice_wake_pref")
+    val NOTIFICATION_VISUALIZER_ENABLED = booleanPreferencesKey("notification_visualizer_enabled")
   }
 
   val settingsFlow: Flow<MmsSettings> =
@@ -192,6 +194,7 @@ class MmsPreferences(private val context: Context) {
         movieGatewayUrl = p[Keys.MOVIE_GATEWAY_URL] ?: "https://archive.org/details/feature_films",
         hasCompletedHandsFreeOnboarding = p[Keys.HANDS_FREE_ONBOARDING_DONE] ?: false,
         handsFreeVoiceWakePreferred = p[Keys.HANDS_FREE_VOICE_WAKE_PREF] ?: false,
+        notificationVisualizerEnabled = p[Keys.NOTIFICATION_VISUALIZER_ENABLED] ?: true,
       )
     }
 
@@ -255,6 +258,7 @@ class MmsPreferences(private val context: Context) {
             prefs[Keys.MOVIE_GATEWAY_URL] ?: "https://archive.org/details/feature_films",
           hasCompletedHandsFreeOnboarding = prefs[Keys.HANDS_FREE_ONBOARDING_DONE] ?: false,
           handsFreeVoiceWakePreferred = prefs[Keys.HANDS_FREE_VOICE_WAKE_PREF] ?: false,
+          notificationVisualizerEnabled = prefs[Keys.NOTIFICATION_VISUALIZER_ENABLED] ?: true,
         )
       val next = block(cur)
       prefs[Keys.THEME_MODE] = next.themeMode.name
@@ -298,6 +302,7 @@ class MmsPreferences(private val context: Context) {
       prefs[Keys.MOVIE_GATEWAY_URL] = next.movieGatewayUrl
       prefs[Keys.HANDS_FREE_ONBOARDING_DONE] = next.hasCompletedHandsFreeOnboarding
       prefs[Keys.HANDS_FREE_VOICE_WAKE_PREF] = next.handsFreeVoiceWakePreferred
+      prefs[Keys.NOTIFICATION_VISUALIZER_ENABLED] = next.notificationVisualizerEnabled
     }
   }
 }

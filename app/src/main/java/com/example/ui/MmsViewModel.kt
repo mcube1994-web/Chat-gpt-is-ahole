@@ -217,6 +217,7 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
         SharedAudioEngine.equalizerController.setPreampDb(s.eqPreampDb)
         SharedAudioEngine.equalizerController.setAiEnhance(s.aiEnhanceEnabled, s.aiEnhanceStrength)
         SharedAudioEngine.equalizerController.setAudioReactiveEq(s.audioReactiveEqEnabled)
+        SharedAudioEngine.notificationVisualizerEnabled = s.notificationVisualizerEnabled
         AiAudioRoutingMonitor.setOverrideByName(s.audioRoutingOverride, application)
         _onlineMusicLanguage.value = s.onlineMusicLanguage
         StoryVoiceEngine.setSpeechRate(s.ttsSpeechRate)

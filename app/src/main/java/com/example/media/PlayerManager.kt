@@ -509,7 +509,9 @@ class PlayerManager(
         .setTitle(title)
         .setArtist(artist)
         .setAlbumTitle(album)
-    artworkUri?.let { runCatching { metaBuilder.setArtworkUri(Uri.parse(it)) } }
+    if (!SharedAudioEngine.notificationVisualizerEnabled) {
+      artworkUri?.let { runCatching { metaBuilder.setArtworkUri(Uri.parse(it)) } }
+    }
     return MediaItem.Builder()
       .setMediaId(id)
       .setUri(Uri.parse(mediaUri))
