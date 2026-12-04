@@ -78,6 +78,7 @@ private val SAMPLE_COMMANDS = listOf(
   "Open my videos",
   "Open equalizer",
   "Go home",
+  "Hey Juno, sleep",
   "Stop listening",
   "গান চালাও",
   "इक्वलाइज़र खोलो",
@@ -164,7 +165,7 @@ fun JunoAssistantSheet(
               text =
                 when (junoState.micMode) {
                   JunoMicMode.LISTENING_COMMAND -> "Listening for command..."
-                  JunoMicMode.WAKE_STANDBY -> "Mic Standby (\"Hey Mike\" / \"Hey Juno\")"
+                  JunoMicMode.WAKE_STANDBY -> "Sleeping (OK Google mode) • Say \"Hey Mike\" or \"Hey Juno\""
                   JunoMicMode.EXECUTING -> "Executing in MMS..."
                   JunoMicMode.ERROR -> "Attention Needed"
                   JunoMicMode.IDLE -> "Ready • Say \"Hey Mike\" or \"Hey Juno\""

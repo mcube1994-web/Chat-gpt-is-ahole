@@ -96,6 +96,8 @@ import com.example.ui.theme.RoyalGold
 fun HomeScreen(
   settings: MmsSettings,
   activeScenicIndex: Int,
+  effectiveHour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY),
+  isDay: Boolean? = null,
   recentlyPlayed: List<TrackEntity>,
   aiSuggestedTracks: List<TrackEntity> = emptyList(),
   trendingMusic: List<TrackEntity>,
@@ -299,7 +301,7 @@ fun HomeScreen(
                 text =
                   if (settings.autoScenicByTimeWeather) {
                     val cityPart = settings.locationCityLabel.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
-                    "${resolveTimeOfDayPeriod()} • ${settings.weatherCondition}$cityPart"
+                    "${resolveTimeOfDayPeriod(effectiveHour, isDay)} • ${settings.weatherCondition}$cityPart"
                   } else {
                     "Manual GIF Backdrop • Tap for all 15"
                   },
@@ -371,7 +373,7 @@ fun HomeScreen(
     // 2B. Royal Concierge Hero Card — 1-Tap Instant AI Radio / Resume + Hands-Free Voice
     item {
       val heroTrack = recentlyPlayed.firstOrNull() ?: aiSuggestedTracks.firstOrNull() ?: trendingMusic.firstOrNull()
-      val period = resolveTimeOfDayPeriod()
+      val period = resolveTimeOfDayPeriod(effectiveHour, isDay)
       Surface(
         shape = RoundedCornerShape(22.dp),
         color = Color.Transparent,
@@ -1061,7 +1063,7 @@ private fun UnifiedOnlineSearchResultsCard(
             style = MaterialTheme.typography.titleMedium,
           )
           Text(
-            text = "YouTube Music • Audius • Archive Movies • eBooks • Audiobooks",
+            text = "Original Music Catalog • YouTube Music • Archive Movies • eBooks",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

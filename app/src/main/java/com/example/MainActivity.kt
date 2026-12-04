@@ -145,6 +145,7 @@ fun MmsAppRoot(
   val handsFreeTouchLocked by vm.handsFreeTouchLocked.collectAsStateWithLifecycle()
   val handsFreeAutoAnnounce by vm.handsFreeAutoAnnounce.collectAsStateWithLifecycle()
   val locationLocalHour by vm.locationLocalHour.collectAsStateWithLifecycle()
+  val locationIsDay by vm.locationIsDay.collectAsStateWithLifecycle()
   val aiSuggestedTracks by vm.aiSuggestedTracks.collectAsStateWithLifecycle()
   val unifiedSearch by vm.unifiedOnlineSearch.collectAsStateWithLifecycle()
   var pendingMovieToPlay by remember { mutableStateOf<com.example.data.local.VideoEntity?>(null) }
@@ -269,13 +270,11 @@ fun MmsAppRoot(
     }
   }
 
-  // Refresh real weather & location local hour automatically every 30 min if coarse location is granted
+  // Refresh real weather & location local hour/isDay automatically on launch and every 30 min
   LaunchedEffect(settings.liveLocationWeatherEnabled, settings.autoScenicByTimeWeather) {
     if (!settings.liveLocationWeatherEnabled || !settings.autoScenicByTimeWeather) return@LaunchedEffect
     while (true) {
-      if (com.example.data.remote.LocationWeatherRepository.hasLocationPermission(context)) {
-        vm.syncLiveLocationWeather(userInitiated = false)
-      }
+      vm.syncLiveLocationWeather(userInitiated = false)
       delay(30 * 60_000L)
     }
   }
@@ -283,7 +282,7 @@ fun MmsAppRoot(
   val effectiveHour = locationLocalHour ?: currentHour
   val activeScenicIndex =
     if (settings.autoScenicByTimeWeather) {
-      resolveAutoScenicIndex(settings.weatherCondition, effectiveHour)
+      resolveAutoScenicIndex(settings.weatherCondition, effectiveHour, locationIsDay)
     } else {
       settings.scenicBackgroundIndex
     }
@@ -397,6 +396,8 @@ fun MmsAppRoot(
             HomeScreen(
               settings = settings,
               activeScenicIndex = activeScenicIndex,
+              effectiveHour = effectiveHour,
+              isDay = locationIsDay,
               recentlyPlayed = recentlyPlayed,
               aiSuggestedTracks = aiSuggestedTracks,
               trendingMusic = onlineMusicResults,
@@ -480,6 +481,8 @@ fun MmsAppRoot(
               fftSnapshot = fftSnapshot,
               playbackState = playbackState,
               settings = settings,
+              effectiveHour = effectiveHour,
+              isDay = locationIsDay,
               activeScenicIndex = activeScenicIndex,
               onBack = { navController.popBackStack() },
               onTogglePlayPause = { vm.playerManager.togglePlayPause() },

@@ -32,11 +32,26 @@ class MmsRepository(
   val offlineTracks: Flow<List<TrackEntity>> =
     dao.observeOfflineTracks().map { list -> list.filter { it.durationMs >= MIN_SONG_DURATION_MS } }
   val onlineTracks: Flow<List<TrackEntity>> =
-    dao.observeOnlineTracks().map { list -> list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS } }
+    dao.observeOnlineTracks().map { list ->
+      list.filter {
+        (it.id.startsWith("orig_") || it.id.startsWith("json_")) &&
+          (it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS)
+      }
+    }
   val favoriteTracks: Flow<List<TrackEntity>> =
-    dao.observeFavoriteTracks().map { list -> list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS } }
+    dao.observeFavoriteTracks().map { list ->
+      list.filter {
+        (!it.isOnline || it.id.startsWith("orig_") || it.id.startsWith("json_")) &&
+          (it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS)
+      }
+    }
   val recentlyPlayedTracks: Flow<List<TrackEntity>> =
-    dao.observeRecentlyPlayedTracks().map { list -> list.filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS } }
+    dao.observeRecentlyPlayedTracks().map { list ->
+      list.filter {
+        (!it.isOnline || it.id.startsWith("orig_") || it.id.startsWith("json_")) &&
+          (it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS)
+      }
+    }
   val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
   val offlineVideos: Flow<List<VideoEntity>> = dao.observeOfflineVideos()
   val onlineVideos: Flow<List<VideoEntity>> = dao.observeOnlineVideos()
@@ -53,6 +68,7 @@ class MmsRepository(
   suspend fun purgeShortTracks() =
     withContext(Dispatchers.IO) {
       dao.deleteShortTracks(MIN_SONG_DURATION_MS)
+      dao.purgeNonOriginalOnlineTracks()
     }
 
   suspend fun markTrackPlayed(track: TrackEntity) {
@@ -348,8 +364,9 @@ class MmsRepository(
     }
 
   /**
-   * Fetches real streams from YouTube Music (via Piped/Invidious JSON), Audius, and Internet Archive.
-   * Strictly enforces minimum duration >= 60 seconds (no songs allowed under 1 min) and supports Language filter.
+   * Retrieves ONLY genuine, official original songs (Spotify-grade studio catalog via Deezer & iTunes
+   * paired with YouTube Music Official Songs full-length audio resolution).
+   * Strictly removes Audius amateur uploads, Internet Archive recordings, covers, karaoke, and edits.
    */
   suspend fun fetchOnlineMusic(
     category: String,
@@ -357,162 +374,47 @@ class MmsRepository(
     languageFilter: String = "All",
   ): List<TrackEntity> =
     withContext(Dispatchers.IO) {
+      dao.deleteShortTracks(MIN_SONG_DURATION_MS)
+      dao.purgeNonOriginalOnlineTracks()
+
       val effectiveLang =
         when {
           !languageFilter.equals("All", ignoreCase = true) -> languageFilter
           category in setOf("Bengali", "Hindi", "English", "Instrumental") -> category
           else -> "All"
         }
-      val combined = mutableListOf<TrackEntity>()
 
-      if (category == "YouTube Music" || searchQuery.isNotBlank()) {
-        val ytQuery = searchQuery.ifBlank { "latest songs audio" }
-        val ytTracks = YouTubeMusicRepository.searchAndResolveTracks(ytQuery, effectiveLang, maxItems = 12)
-        combined.addAll(ytTracks)
-      }
+      // 1. Primary Spotify-grade Official Studio Catalog (Deezer Charts/Search + iTunes Official Music)
+      val catalogTracks =
+        OriginalMusicCatalog.fetchVerifiedOriginalCatalog(
+          category = category,
+          searchQuery = searchQuery,
+          languageFilter = effectiveLang,
+        )
 
-      // 1. Fetch from Audius Open Streaming API (modern tracks + artwork)
-      val skipAudiusForRegional =
-        (category == "Bengali" || category == "Hindi" ||
-          effectiveLang.equals("Bengali", true) ||
-          effectiveLang.equals("Hindi", true) ||
-          effectiveLang.equals("Tamil", true) ||
-          effectiveLang.equals("Telugu", true)) && searchQuery.isBlank()
-
-      if (!skipAudiusForRegional && category != "YouTube Music") {
-        val audiusQuery =
-          when {
-            searchQuery.isNotBlank() && !effectiveLang.equals("All", true) ->
-              "$searchQuery $effectiveLang"
-            searchQuery.isNotBlank() -> searchQuery
-            !effectiveLang.equals("All", true) && !effectiveLang.equals("English", true) ->
-              effectiveLang
-            else -> ""
-          }
-        val audiusResp =
-          runCatching {
-            if (audiusQuery.isNotBlank()) {
-              NetworkModule.audiusApi.searchTracks(audiusQuery)
-            } else {
-              val genre =
-                when {
-                  category == "Instrumental" || effectiveLang.equals("Instrumental", true) -> "Ambient"
-                  category == "Popular" -> "Pop"
-                  category == "New Releases" -> "Electronic"
-                  else -> null
-                }
-              NetworkModule.audiusApi.getTrending(genre = genre)
-            }
-          }.getOrNull()
-
-        audiusResp?.data.orEmpty().forEach { at ->
-          if (at.id.isNotBlank() && at.duration * 1000L >= MIN_SONG_DURATION_MS) {
-            combined.add(
-              TrackEntity(
-                id = "aud_${at.id}",
-                title = at.title.take(80),
-                artist = at.user?.name?.take(60) ?: "Audius Artist",
-                album = at.genre ?: category,
-                folder = "Online • Audius",
-                durationMs = at.duration.toLong() * 1000L,
-                mediaUri = "https://discoveryprovider.audius.co/v1/tracks/${at.id}/stream?app_name=MMS_Studio",
-                artworkUri = at.artwork?.medium ?: at.artwork?.small,
-                isOnline = true,
-                category = category,
-                language = if (effectiveLang == "All") "Multi" else effectiveLang,
-              )
-            )
-          }
+      // 2. Supplement or serve Official YouTube Music Songs (Topic / VEVO / Artist Official Audio)
+      val combined =
+        if (category == "YouTube Music" && catalogTracks.isEmpty()) {
+          val ytQuery = searchQuery.ifBlank { "top hits" }
+          YouTubeMusicRepository.searchAndResolveTracks(ytQuery, effectiveLang, maxItems = 18)
+        } else if (searchQuery.isNotBlank() && catalogTracks.size < 8) {
+          val ytSupplement = YouTubeMusicRepository.searchAndResolveTracks(searchQuery, effectiveLang, maxItems = 10)
+          (catalogTracks + ytSupplement).distinctBy { OriginalMusicCatalog.dedupeNormalizedKey(it.title, it.artist) }
+        } else {
+          catalogTracks
         }
-      }
 
-      // 2. Fetch from Internet Archive Open Audio (rich for Bengali, Hindi, Tamil, Telugu, Punjabi, Spanish & World Music)
-      val shouldQueryArchive = category != "YouTube Music" || combined.isEmpty()
-      if (shouldQueryArchive) {
-        val langLower = effectiveLang.lowercase()
-        val langQueryClause =
-          when (langLower) {
-            "bengali" -> "(subject:(bengali) OR language:(bengali) OR language:(ben) OR title:(rabindra) OR title:(bangla))"
-            "hindi" -> "(subject:(hindi) OR language:(hindi) OR language:(hin) OR subject:(bollywood) OR subject:(hindustani))"
-            "tamil" -> "(subject:(tamil) OR language:(tamil) OR language:(tam))"
-            "telugu" -> "(subject:(telugu) OR language:(telugu) OR language:(tel))"
-            "punjabi" -> "(subject:(punjabi) OR language:(punjabi) OR language:(pan))"
-            "spanish" -> "(subject:(spanish) OR language:(spanish) OR language:(spa) OR subject:(latin))"
-            "english" -> "(language:(eng) OR language:(english))"
-            "instrumental" -> "(subject:(instrumental) OR subject:(ambient) OR subject:(piano) OR subject:(classical))"
-            else -> ""
-          }
-        val query =
-          buildString {
-            append("mediatype:(audio) AND (format:(VBR MP3) OR format:(MP3))")
-            if (langQueryClause.isNotEmpty()) {
-              append(" AND $langQueryClause")
-            }
-            if (searchQuery.isNotBlank()) {
-              append(" AND (title:($searchQuery) OR creator:($searchQuery) OR subject:($searchQuery))")
-            } else if (langQueryClause.isEmpty()) {
-              when (category) {
-                "New Releases" -> append(" AND year:[2022 TO 2026]")
-                "Popular" -> append(" AND (subject:(electronic) OR subject:(synthwave) OR subject:(lofi))")
-                else -> append(" AND (subject:(music) OR subject:(soundtrack) OR subject:(lofi) OR subject:(electronic))")
-              }
-            }
-          }
-
-        val searchResp = runCatching { NetworkModule.archiveApi.search(query = query, rows = 12) }.getOrNull()
-        val docs = searchResp?.response?.docs.orEmpty().take(10)
-
-        val archiveResolved =
-          coroutineScope {
-            docs
-              .map { doc ->
-                async {
-                  runCatching {
-                    val meta = NetworkModule.archiveApi.getMetadata(doc.identifier)
-                    val mp3 =
-                      meta.files.firstOrNull { file ->
-                        file.name.endsWith(".mp3", ignoreCase = true) &&
-                          !file.name.contains("_64kb", ignoreCase = true)
-                      } ?: meta.files.firstOrNull { it.name.endsWith(".mp3", ignoreCase = true) }
-
-                    if (mp3 == null) return@async null
-
-                    val durationSec = mp3.length?.toDoubleOrNull()?.toLong() ?: 180L
-                    if (durationSec * 1000L < MIN_SONG_DURATION_MS) return@async null
-
-                    val encodedName = Uri.encode(mp3.name, "/")
-                    val streamUrl = "https://archive.org/download/${doc.identifier}/$encodedName"
-                    val coverUrl = "https://archive.org/services/img/${doc.identifier}"
-
-                    TrackEntity(
-                      id = "ia_${doc.identifier}_${mp3.name.hashCode()}",
-                      title = (doc.title ?: mp3.title ?: mp3.name.substringBeforeLast('.')).take(80),
-                      artist = doc.creatorText().take(60),
-                      album = category,
-                      folder = "Online • Archive.org",
-                      durationMs = durationSec * 1000L,
-                      mediaUri = streamUrl,
-                      artworkUri = coverUrl,
-                      isOnline = true,
-                      category = category,
-                      language = if (effectiveLang == "All") doc.languageText() else effectiveLang,
-                    )
-                  }.getOrNull()
-                }
-              }
-              .awaitAll()
-              .filterNotNull()
-          }
-
-        combined.addAll(archiveResolved)
-      }
+      // 3. Eagerly pre-resolve the first 3 verified tracks so tapping play starts right away
+      val preResolved = YouTubeMusicRepository.preResolveTopTracks(combined, count = 3)
 
       val filtered =
-        combined
-          .filter { it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS }
+        preResolved
+          .filter {
+            (it.durationMs == 0L || it.durationMs >= MIN_SONG_DURATION_MS) &&
+              OriginalMusicCatalog.isAuthenticOriginalSong(it.title, it.artist, it.album, it.durationMs)
+          }
           .distinctBy { it.id }
 
-      dao.deleteShortTracks(MIN_SONG_DURATION_MS)
       if (filtered.isNotEmpty()) {
         dao.upsertTracks(filtered)
       }

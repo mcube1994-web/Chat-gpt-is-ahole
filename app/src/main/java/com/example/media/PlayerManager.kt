@@ -15,6 +15,7 @@ import com.example.audio.FftSnapshot
 import com.example.audio.ShuffleMode
 import com.example.data.local.MIN_SONG_DURATION_MS
 import com.example.data.local.TrackEntity
+import com.example.data.remote.YouTubeMusicRepository
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PlaybackUiState(
   val currentTrack: TrackEntity? = null,
@@ -53,6 +55,7 @@ class PlayerManager(
   private var controller: MediaController? = null
   private var progressJob: Job? = null
   private var prewarmJob: Job? = null
+  private var playJob: Job? = null
   private var consecutiveErrorSkips = 0
 
   private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -145,13 +148,55 @@ class PlayerManager(
           val idx = mc.currentMediaItemIndex
           val track = queueTracks.getOrNull(idx)
           if (track != null) {
-            _uiState.value =
-              _uiState.value.copy(
-                currentTrack = track,
-                durationMs = mc.duration.coerceAtLeast(track.durationMs),
-                playbackError = null,
-              )
-            onTrackStarted(track)
+            if (track.mediaUri.startsWith("mms://")) {
+              mc.pause()
+              _uiState.value =
+                _uiState.value.copy(
+                  currentTrack = track,
+                  isBuffering = true,
+                  durationMs = track.durationMs,
+                  playbackError = null,
+                )
+              scope.launch {
+                val resolved =
+                  withContext(Dispatchers.IO) {
+                    YouTubeMusicRepository.resolveTrackIfNeeded(track)
+                  }
+                if (resolved != null && idx in queueTracks.indices && queueTracks[idx].id == track.id) {
+                  val mutable = queueTracks.toMutableList()
+                  mutable[idx] = resolved
+                  queueTracks = mutable
+                  mc.replaceMediaItem(idx, resolved.toMediaItem())
+                  mc.prepare()
+                  mc.play()
+                  _uiState.value =
+                    _uiState.value.copy(
+                      currentTrack = resolved,
+                      queue = mutable,
+                      playbackError = null,
+                    )
+                  onTrackStarted(resolved)
+                } else {
+                  _uiState.value =
+                    _uiState.value.copy(
+                      isBuffering = false,
+                      playbackError = "Original stream unavailable — skipping to next track",
+                    )
+                  if (_uiState.value.autoNextEnabled && mc.hasNextMediaItem() && consecutiveErrorSkips < 3) {
+                    consecutiveErrorSkips++
+                    mc.seekToNextMediaItem()
+                  }
+                }
+              }
+            } else {
+              _uiState.value =
+                _uiState.value.copy(
+                  currentTrack = track,
+                  durationMs = mc.duration.coerceAtLeast(track.durationMs),
+                  playbackError = null,
+                )
+              onTrackStarted(track)
+            }
           }
           ensureNextSongReady(mc)
         }
@@ -214,7 +259,9 @@ class PlayerManager(
       }
     }
 
-    val nextTrack = queueTracks.getOrNull(curIdx + 1) ?: queueTracks.firstOrNull()?.takeIf { queueTracks.size > 1 }
+    val nextIdx = curIdx + 1
+    val nextTrack = queueTracks.getOrNull(nextIdx) ?: queueTracks.firstOrNull()?.takeIf { queueTracks.size > 1 }
+    val resolvedNextIdx = if (nextIdx in queueTracks.indices) nextIdx else 0
     val alreadyLocal = nextTrack != null && !nextTrack.isOnline
     _uiState.value =
       _uiState.value.copy(
@@ -223,16 +270,37 @@ class PlayerManager(
         isNextTrackPrebuffered = alreadyLocal,
       )
     if (nextTrack != null && nextTrack.isOnline) {
-      prewarmNextTrackAsync(nextTrack)
+      prewarmNextTrackAsync(resolvedNextIdx, nextTrack)
     }
   }
 
-  private fun prewarmNextTrackAsync(track: TrackEntity) {
+  private fun prewarmNextTrackAsync(nextIndex: Int, track: TrackEntity) {
     prewarmJob?.cancel()
     prewarmJob =
       scope.launch(Dispatchers.IO) {
-        SharedAudioEngine.prewarmNextTrackToCache(context, track.mediaUri)
-        if (_uiState.value.nextReadyTrack?.id == track.id) {
+        val readyTrack =
+          if (track.mediaUri.startsWith("mms://")) {
+            val resolved = YouTubeMusicRepository.resolveTrackIfNeeded(track) ?: return@launch
+            withContext(Dispatchers.Main) {
+              if (nextIndex in queueTracks.indices && queueTracks[nextIndex].id == track.id) {
+                val updated = queueTracks.toMutableList()
+                updated[nextIndex] = resolved
+                queueTracks = updated
+                controller?.let { mc ->
+                  if (nextIndex < mc.mediaItemCount) {
+                    mc.replaceMediaItem(nextIndex, resolved.toMediaItem())
+                  }
+                }
+                if (_uiState.value.nextReadyTrack?.id == resolved.id) {
+                  _uiState.value = _uiState.value.copy(queue = updated, nextReadyTrack = resolved)
+                }
+              }
+            }
+            resolved
+          } else track
+
+        SharedAudioEngine.prewarmNextTrackToCache(context, readyTrack.mediaUri)
+        if (_uiState.value.nextReadyTrack?.id == readyTrack.id) {
           _uiState.value = _uiState.value.copy(isNextTrackPrebuffered = true)
         }
       }
@@ -294,29 +362,60 @@ class PlayerManager(
         currentTrack = selected,
         queue = initialQueue,
         nextReadyTrack = immediateNext,
+        isBuffering = selected.mediaUri.startsWith("mms://"),
         isNextTrackPrebuffered = immediateNext != null && !immediateNext.isOnline,
         playbackError = null,
       )
-    onTrackStarted(selected)
 
-    if (immediateNext != null && immediateNext.isOnline) {
-      prewarmNextTrackAsync(immediateNext)
-    }
+    playJob?.cancel()
+    playJob =
+      scope.launch(Dispatchers.Main) {
+        val resolvedSelected =
+          if (selected.mediaUri.startsWith("mms://")) {
+            withContext(Dispatchers.IO) { YouTubeMusicRepository.resolveTrackIfNeeded(selected) }
+          } else {
+            selected
+          }
 
-    val mediaItems = initialQueue.map { it.toMediaItem() }
-    scope.launch(Dispatchers.Main) {
-      var attempts = 0
-      while (controller == null && attempts < 20) {
-        delay(50)
-        attempts++
+        if (resolvedSelected == null) {
+          _uiState.value =
+            _uiState.value.copy(
+              isBuffering = false,
+              isPlaying = false,
+              playbackError = "Unable to load official stream for '${selected.title}'. Check network or tap another song.",
+            )
+          return@launch
+        }
+
+        val updatedQueue = initialQueue.toMutableList().also { list ->
+          if (startPosInQueue in list.indices) list[startPosInQueue] = resolvedSelected
+        }
+        queueTracks = updatedQueue
+        _uiState.value =
+          _uiState.value.copy(
+            currentTrack = resolvedSelected,
+            queue = updatedQueue,
+            playbackError = null,
+          )
+        onTrackStarted(resolvedSelected)
+
+        if (immediateNext != null && immediateNext.isOnline) {
+          prewarmNextTrackAsync(startPosInQueue + 1, immediateNext)
+        }
+
+        var attempts = 0
+        while (controller == null && attempts < 20) {
+          delay(50)
+          attempts++
+        }
+        val mc = controller ?: return@launch
+        val mediaItems = updatedQueue.map { it.toMediaItem() }
+        // Manage shuffle sequence directly inside queueTracks so ExoPlayer stays 100% deterministic & pre-buffered
+        mc.shuffleModeEnabled = false
+        mc.setMediaItems(mediaItems, startPosInQueue, 0L)
+        mc.prepare()
+        mc.play()
       }
-      val mc = controller ?: return@launch
-      // Manage shuffle sequence directly inside queueTracks so ExoPlayer stays 100% deterministic & pre-buffered
-      mc.shuffleModeEnabled = false
-      mc.setMediaItems(mediaItems, startPosInQueue, 0L)
-      mc.prepare()
-      mc.play()
-    }
   }
 
   fun setShuffleMode(mode: ShuffleMode) {
@@ -367,7 +466,7 @@ class PlayerManager(
         isNextTrackPrebuffered = nextTrack != null && !nextTrack.isOnline,
       )
     if (nextTrack != null && nextTrack.isOnline) {
-      prewarmNextTrackAsync(nextTrack)
+      prewarmNextTrackAsync(curIdx + 1, nextTrack)
     }
   }
 
@@ -498,6 +597,7 @@ class PlayerManager(
   fun release() {
     progressJob?.cancel()
     prewarmJob?.cancel()
+    playJob?.cancel()
     controllerFuture?.let { MediaController.releaseFuture(it) }
     controllerFuture = null
     controller = null

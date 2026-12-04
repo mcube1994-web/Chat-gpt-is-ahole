@@ -227,8 +227,21 @@ object JunoCoordinator {
         }
       reportOutcome(JunoExecutionOutcome(true, reply, lang))
       if (triggeredByVoice) {
-        mainHandler.postDelayed({ startSingleCommandListen() }, 650L)
+        val delayMs = if (_state.value.isVoiceReplyEnabled) 1250L else 250L
+        mainHandler.postDelayed({ startSingleCommandListen() }, delayMs)
       }
+      return
+    }
+
+    if (parsed.intent == JunoIntent.GoToSleep) {
+      mainHandler.post { destroyRecognizer() }
+      JunoWakeService.pauseBurstForDirectCommand(false)
+      _state.value =
+        _state.value.copy(
+          micMode = if (_state.value.backgroundWakeEnabled) JunoMicMode.WAKE_STANDBY else JunoMicMode.IDLE,
+          lastStatusMessage = "Sleeping like OK Google — say \"Hey Juno\" or \"Hey Mike\" anytime",
+          lastActionSucceeded = true,
+        )
       return
     }
 
@@ -279,7 +292,7 @@ object JunoCoordinator {
         _state.value.copy(
           backgroundWakeEnabled = true,
           micMode = JunoMicMode.WAKE_STANDBY,
-          lastStatusMessage = "Mic Standby active — say \"Hey Mike\" or \"Hey Juno\"",
+          lastStatusMessage = "Sleeping (OK Google mode) — say \"Hey Mike\" or \"Hey Juno\"",
           lastActionSucceeded = true,
         )
       return true
@@ -322,7 +335,8 @@ object JunoCoordinator {
           lastStatusMessage = "Heard you! Listening for command...",
           lastActionSucceeded = true,
         )
-      startSingleCommandListen()
+      val delayMs = if (_state.value.isVoiceReplyEnabled) 1250L else 150L
+      mainHandler.postDelayed({ startSingleCommandListen() }, delayMs)
     } else {
       submitTextCommand(rawPhrase, triggeredByVoice = false)
     }

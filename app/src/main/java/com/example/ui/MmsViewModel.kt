@@ -26,6 +26,7 @@ import com.example.juno.JunoCoordinator
 import com.example.juno.JunoExecutionOutcome
 import com.example.juno.JunoIntent
 import com.example.juno.JunoParsedResult
+import com.example.juno.JunoWakeService
 import com.example.media.PlaybackUiState
 import com.example.media.PlayerManager
 import com.example.media.SharedAudioEngine
@@ -168,6 +169,9 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
   private val _locationLocalHour = MutableStateFlow<Int?>(null)
   val locationLocalHour: StateFlow<Int?> = _locationLocalHour.asStateFlow()
 
+  private val _locationIsDay = MutableStateFlow<Boolean?>(null)
+  val locationIsDay: StateFlow<Boolean?> = _locationIsDay.asStateFlow()
+
   private val _aiSuggestedTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
   val aiSuggestedTracks: StateFlow<List<TrackEntity>> = _aiSuggestedTracks.asStateFlow()
 
@@ -262,15 +266,10 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
   fun syncLiveLocationWeather(userInitiated: Boolean = false) {
     viewModelScope.launch {
       val app = getApplication<Application>()
-      if (!com.example.data.remote.LocationWeatherRepository.hasLocationPermission(app)) {
-        if (userInitiated) {
-          _statusBanner.value = "Allow Location access to sync local weather & time"
-        }
-        return@launch
-      }
       com.example.data.remote.LocationWeatherRepository.fetchLiveLocationWeather(app)
         .onSuccess { live ->
           _locationLocalHour.value = live.localHour
+          _locationIsDay.value = live.isDay
           prefs.update {
             it.copy(
               autoScenicByTimeWeather = true,
@@ -763,6 +762,15 @@ class MmsViewModel(application: Application) : AndroidViewModel(application) {
     return when (val intent = parsed.intent) {
       JunoIntent.WakeOnly ->
         JunoExecutionOutcome(true, junoReply(lang, "Yes, listening.", "হ্যাঁ, বলো শুনছি।", "हाँ, बोलिए सुन रही हूँ।"), lang)
+
+      JunoIntent.GoToSleep -> {
+        JunoWakeService.pauseBurstForDirectCommand(false)
+        JunoExecutionOutcome(
+          true,
+          junoReply(lang, "Sleeping. Call Hey Juno or Hey Mike anytime.", "ঘুমোচ্ছি। প্রয়োজনে আবার ডাকো।", "स्लीप मोड में जा रही हूँ।"),
+          lang,
+        )
+      }
 
       JunoIntent.StopListening -> {
         JunoCoordinator.stopAllListening()

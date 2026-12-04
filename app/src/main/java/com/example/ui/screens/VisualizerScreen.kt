@@ -69,7 +69,9 @@ fun VisualizerScreen(
   fftSnapshot: FftSnapshot,
   playbackState: PlaybackUiState,
   settings: MmsSettings,
-  activeScenicIndex: Int = if (settings.autoScenicByTimeWeather) resolveAutoScenicIndex(settings.weatherCondition) else settings.scenicBackgroundIndex,
+  effectiveHour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY),
+  isDay: Boolean? = null,
+  activeScenicIndex: Int = if (settings.autoScenicByTimeWeather) resolveAutoScenicIndex(settings.weatherCondition, effectiveHour, isDay) else settings.scenicBackgroundIndex,
   onBack: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onSelectScene: (Int) -> Unit,
@@ -303,7 +305,7 @@ fun VisualizerScreen(
           FilterChip(
             selected = settings.autoScenicByTimeWeather,
             onClick = onCycleWeather,
-            label = { Text("${resolveTimeOfDayPeriod()} • ${settings.weatherCondition}") },
+            label = { Text("${resolveTimeOfDayPeriod(effectiveHour, isDay)} • ${settings.weatherCondition}") },
           )
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -131,9 +131,9 @@ fun OnlineMusicScreen(
         Text("Online Music", style = MaterialTheme.typography.titleLarge)
         Text(
           if (isYouTubeMusicMode) {
-            "YouTube Music Native Fetch • >= 1:00 Only • AI EQ Ready"
+            "YouTube Music Official Songs • >= 1:00 Only • Zero Covers/Fake"
           } else {
-            "Streams (YouTube Music, Audius & Archive) • >= 1:00 Only"
+            "Original Studio Songs Only (Spotify Catalog) • >= 1:00 Only"
           },
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -297,8 +297,8 @@ fun OnlineMusicScreen(
             CircularProgressIndicator()
             Spacer(Modifier.height(10.dp))
             Text(
-              if (isYouTubeMusicMode || searchQuery.isNotBlank()) "Searching YouTube Music & open streams (>= 1 min)..."
-              else "Fetching streams (${selectedLanguage}) >= 1 min...",
+              if (isYouTubeMusicMode || searchQuery.isNotBlank()) "Searching official original songs (>= 1 min)..."
+              else "Loading verified original songs (${selectedLanguage})...",
               style = MaterialTheme.typography.bodySmall,
             )
           }

@@ -115,6 +115,9 @@ interface MmsDao {
   @Query("DELETE FROM tracks WHERE (durationMs > 0 AND durationMs < :minDurationMs) OR (isOnline = 0 AND durationMs < :minDurationMs)")
   suspend fun deleteShortTracks(minDurationMs: Long = MIN_SONG_DURATION_MS)
 
+  @Query("DELETE FROM tracks WHERE isOnline = 1 AND id NOT LIKE 'orig_%' AND id NOT LIKE 'json_%'")
+  suspend fun purgeNonOriginalOnlineTracks()
+
   @Query("DELETE FROM books WHERE id = :bookId")
   suspend fun deleteBookById(bookId: String)
 

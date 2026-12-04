@@ -195,9 +195,9 @@ class MmsFeaturesTest {
 
   @Test
   fun youtubeMusicRepo_buildsLanguageQueriesAndExtractsIdsAndStreams() {
-    assertEquals("arijit Hindi music", com.example.data.remote.YouTubeMusicRepository.buildLanguageAwareQuery("arijit", "Hindi"))
-    assertEquals("top Bengali songs full audio", com.example.data.remote.YouTubeMusicRepository.buildLanguageAwareQuery("", "Bengali"))
-    assertEquals("top instrumental chill music mix", com.example.data.remote.YouTubeMusicRepository.buildLanguageAwareQuery("", "Instrumental"))
+    assertEquals("arijit Hindi official audio", com.example.data.remote.YouTubeMusicRepository.buildLanguageAwareQuery("arijit", "Hindi"))
+    assertEquals("top Bengali official audio", com.example.data.remote.YouTubeMusicRepository.buildLanguageAwareQuery("", "Bengali"))
+    assertEquals("top instrumental official audio", com.example.data.remote.YouTubeMusicRepository.buildLanguageAwareQuery("", "Instrumental"))
 
     assertEquals("dQw4w9WgXcQ", com.example.data.remote.YouTubeMusicRepository.extractVideoId("/watch?v=dQw4w9WgXcQ"))
     assertEquals("abc123XYZ00", com.example.data.remote.YouTubeMusicRepository.extractVideoId("https://youtu.be/abc123XYZ00?si=test"))
@@ -501,5 +501,137 @@ class MmsFeaturesTest {
     val square = com.example.media.NotificationVisualizerRenderer.renderSquareBadge(snap, isPlaying = true, phase = 1.1f)
     assertEquals(360, square.width)
     assertEquals(360, square.height)
+  }
+
+  @Test
+  fun scenicBackground_respectsIsDayNightOverrideAndMorningCutoff() {
+    // At 5 AM pre-dawn or when isDay == false at 6 PM / 6 AM, never show Morning Sunrise (0)
+    assertEquals(7, resolveAutoScenicIndex("Clear", hourOfDay = 5))
+    assertEquals("Late Night", com.example.ui.components.resolveTimeOfDayPeriod(hourOfDay = 5))
+    assertEquals(3, resolveAutoScenicIndex("Clear", hourOfDay = 18, isDay = false))
+    assertEquals("Night", com.example.ui.components.resolveTimeOfDayPeriod(hourOfDay = 18, isDay = false))
+    assertEquals(7, resolveAutoScenicIndex("Clear", hourOfDay = 5, isDay = false))
+    assertEquals(0, resolveAutoScenicIndex("Clear", hourOfDay = 6, isDay = true))
+  }
+
+  @Test
+  fun junoWakeSleep_blocksSpeakerInterruptionAndSupportsSleepIntent() {
+    // Single-word casual mentions no longer wake background listener
+    assertFalse(com.example.juno.JunoCommandParser.containsWakeWord("I forgot my mike on the desk"))
+    assertFalse(com.example.juno.JunoCommandParser.containsWakeWord("juno was a movie"))
+    assertTrue(com.example.juno.JunoCommandParser.containsWakeWord("Hey Juno, play music"))
+    assertTrue(com.example.juno.JunoCommandParser.containsWakeWord("Hey Mike, play music"))
+
+    // Sleep command puts assistant to sleep cleanly
+    val sleepCmd = com.example.juno.JunoCommandParser.parse("Hey Juno, sleep")
+    assertTrue(sleepCmd.hasWakeWord)
+    assertEquals(com.example.juno.JunoIntent.GoToSleep, sleepCmd.intent)
+
+    // Passive VAD NEVER steals focus when speaker music is playing without headset
+    assertFalse(
+      com.example.juno.JunoWakeService.shouldTriggerWakeFromRms(
+        rms = 6000f,
+        noiseFloor = 500f,
+        isMusicPlaying = true,
+        isHeadsetConnected = false,
+        consecutiveVoiceFrames = 8,
+      )
+    )
+
+    // When idle/paused (sleeping like OK Google), clear spoken voice wakes Juno cleanly
+    assertTrue(
+      com.example.juno.JunoWakeService.shouldTriggerWakeFromRms(
+        rms = 2500f,
+        noiseFloor = 450f,
+        isMusicPlaying = false,
+        isHeadsetConnected = false,
+        consecutiveVoiceFrames = 4,
+      )
+    )
+  }
+
+  @Test
+  fun originalMusicCatalog_filtersOutCoversKaraokeSlowedAndParsesOfficialCatalog() {
+    val catalog = com.example.data.remote.OriginalMusicCatalog
+
+    // Authentic original tracks pass
+    assertTrue(catalog.isAuthenticOriginalSong("Blinding Lights", "The Weeknd", "After Hours", 200_000L))
+    assertTrue(catalog.isAuthenticOriginalSong("Tum Hi Ho", "Arijit Singh", "Aashiqui 2", 262_000L))
+
+    // Fake/cover/karaoke/slowed/reverb/8D/tribute/Audius/Archive tracks are strictly rejected
+    assertFalse(catalog.isAuthenticOriginalSong("Blinding Lights (Slowed + Reverb)", "Unknown", "Single", 230_000L))
+    assertFalse(catalog.isAuthenticOriginalSong("Tum Hi Ho - Piano Cover", "Cover Artist", "Single", 240_000L))
+    assertFalse(catalog.isAuthenticOriginalSong("Bohemian Rhapsody (Karaoke Version)", "Studio Karaoke", "Hits", 300_000L))
+    assertFalse(catalog.isAuthenticOriginalSong("Random Jam", "Audius Artist", "Audius", 180_000L))
+    assertFalse(catalog.isAuthenticOriginalSong("Short Clip", "Real Artist", "Album", 35_000L))
+
+    // Stream authenticity check blocks fan covers & mismatched duration even when searching audio
+    assertFalse(
+      catalog.isCandidateStreamAuthentic(
+        candidateTitle = "Blinding Lights Acoustic Cover",
+        candidateChannel = "Bedroom Singer",
+        candidateDurationSec = 200L,
+        expectedTitle = "Blinding Lights",
+        expectedArtist = "The Weeknd",
+        expectedDurationSec = 200L,
+      )
+    )
+    assertTrue(
+      catalog.isCandidateStreamAuthentic(
+        candidateTitle = "Blinding Lights",
+        candidateChannel = "The Weeknd - Topic",
+        candidateDurationSec = 202L,
+        expectedTitle = "Blinding Lights",
+        expectedArtist = "The Weeknd",
+        expectedDurationSec = 200L,
+      )
+    )
+
+    // Deezer & iTunes official JSON parsers produce verified orig_ TrackEntities & strip covers
+    val deezerSample = """
+      {
+        "data": [
+          {
+            "title": "Starboy",
+            "duration": 230,
+            "artist": { "name": "The Weeknd" },
+            "album": { "title": "Starboy", "cover_xl": "https://cdn-images.dzcdn.net/images/cover/1000x1000.jpg" }
+          },
+          {
+            "title": "Starboy (8D Audio)",
+            "duration": 230,
+            "artist": { "name": "8D Lab" },
+            "album": { "title": "8D Edits" }
+          }
+        ]
+      }
+    """.trimIndent()
+    val parsedDeezer = catalog.parseDeezerTrackList(deezerSample, "Trending", "All")
+    assertEquals(1, parsedDeezer.size)
+    assertTrue(parsedDeezer[0].id.startsWith("orig_"))
+    assertEquals("Starboy", parsedDeezer[0].title)
+    assertEquals("The Weeknd", parsedDeezer[0].artist)
+
+    val parsedSpec = catalog.parseLazyResolveUri(parsedDeezer[0].mediaUri)
+    assertEquals("Starboy", parsedSpec?.title)
+    assertEquals("The Weeknd", parsedSpec?.artist)
+    assertEquals(230L, parsedSpec?.durationSec)
+
+    // Scoring ranks official Topic channel far above generic uploads
+    val topicScore =
+      com.example.data.remote.YouTubeMusicRepository.scoreOfficialCandidate(
+        com.example.data.remote.YouTubeMusicRepository.SongCandidate("vid1", "Starboy", "The Weeknd - Topic", 230L, null, true),
+        expectedTitle = "Starboy",
+        expectedArtist = "The Weeknd",
+        expectedDurationSec = 230L,
+      )
+    val randomScore =
+      com.example.data.remote.YouTubeMusicRepository.scoreOfficialCandidate(
+        com.example.data.remote.YouTubeMusicRepository.SongCandidate("vid2", "Starboy", "Music Hub", 250L, null, false),
+        expectedTitle = "Starboy",
+        expectedArtist = "The Weeknd",
+        expectedDurationSec = 230L,
+      )
+    assertTrue(topicScore > randomScore)
   }
 }

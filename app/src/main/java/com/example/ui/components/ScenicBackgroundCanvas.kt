@@ -58,7 +58,25 @@ val SCENIC_SCENES = listOf(
 fun resolveAutoScenicIndex(
   weatherCondition: String,
   hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+  isDay: Boolean? = null,
 ): Int {
+  // Explicit astronomical night override when location weather says sun is down
+  if (isDay == false) {
+    return when {
+      weatherCondition.equals("Rainy", true) -> 4
+      weatherCondition.equals("Storm", true) -> 13
+      weatherCondition.equals("Cold", true) ||
+        weatherCondition.equals("Snow", true) ||
+        weatherCondition.equals("Winter", true) -> 9
+      weatherCondition.equals("Freezing", true) ||
+        weatherCondition.equals("Aurora", true) -> 5
+      weatherCondition.equals("Hot", true) ||
+        weatherCondition.equals("Summer", true) -> 10 // Warm Desert Crescent Night
+      hourOfDay in 17..21 -> 3 // Night Starfield Galaxy GIF
+      else -> 7 // Late Night Forest Fireflies GIF
+    }
+  }
+
   return when {
     weatherCondition.equals("Rainy", true) -> 4
     weatherCondition.equals("Storm", true) -> 13
@@ -73,26 +91,30 @@ fun resolveAutoScenicIndex(
       weatherCondition.equals("Summer", true) ||
       weatherCondition.equals("Sunny", true) -> {
       when (hourOfDay) {
-        in 5..10 -> 0  // Hot Summer Sunrise
+        in 6..10 -> 0  // Hot Summer Sunrise
         in 11..15 -> 1 // Bright Sunlit Ocean Breeze
-        in 16..19 -> 2 // Warm Golden Sunset
+        in 16..18 -> 2 // Warm Golden Sunset
         else -> 10     // Warm Desert Crescent Night
       }
     }
-    hourOfDay in 5..8 -> 0 // Early Morning Sunrise GIF
+    hourOfDay in 6..8 -> 0 // Early Morning Sunrise GIF
     hourOfDay in 9..11 -> 8 // Late Morning Sakura Breeze GIF
     hourOfDay in 12..15 -> 1 // Afternoon Ocean Breeze GIF
     hourOfDay in 16..18 -> 2 // Evening Golden Sunset GIF
     hourOfDay in 19..21 -> 3 // Night Starfield Galaxy GIF
-    else -> 7 // Late Night Forest Fireflies GIF (no snow on clear/summer nights)
+    else -> 7 // Late Night Forest Fireflies GIF
   }
 }
 
 fun resolveTimeOfDayPeriod(
   hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+  isDay: Boolean? = null,
 ): String {
+  if (isDay == false) {
+    return if (hourOfDay in 17..21) "Night" else "Late Night"
+  }
   return when (hourOfDay) {
-    in 5..8 -> "Morning"
+    in 6..8 -> "Morning"
     in 9..11 -> "Forenoon"
     in 12..15 -> "Afternoon"
     in 16..18 -> "Evening"

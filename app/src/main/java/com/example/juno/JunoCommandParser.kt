@@ -23,6 +23,7 @@ sealed interface JunoIntent {
   data object OpenAudiobooks : JunoIntent
   data object OpenSettings : JunoIntent
   data object GoHome : JunoIntent
+  data object GoToSleep : JunoIntent
   data object StopListening : JunoIntent
   data class Unknown(val rawText: String) : JunoIntent
 }
@@ -40,12 +41,12 @@ data class JunoParsedResult(
  */
 object JunoCommandParser {
   private val WAKE_PREFIXES = listOf(
-    "hey juno", "hi juno", "ok juno", "okay juno", "hello juno", "juno",
-    "hey zuno", "ok zuno", "hey you know",
-    "hey mike", "hi mike", "ok mike", "okay mike", "hello mike", "mike",
-    "হে জুনো", "হাই জুনো", "ওকে জুনো", "হ্যালো জুনো", "জুনো",
+    "hey juno", "hi juno", "ok juno", "okay juno", "hello juno",
+    "hey zuno", "ok zuno",
+    "hey mike", "hi mike", "ok mike", "okay mike", "hello mike",
+    "হে জুনো", "হাই জুনো", "ওকে জুনো", "হ্যালো জুনো",
     "হে মাইক", "হাই মাইক", "ওকে মাইক", "হ্যালো মাইক",
-    "हे जूनो", "हाय जूनो", "ओके जूनो", "हेलो जूनो", "जूनो",
+    "हे जूनो", "हाय जूनो", "ओके जूनो", "हेलो जूनो",
     "हे माइक", "हाय माइक", "ओके माइक", "हेलो माइक",
   )
 
@@ -118,7 +119,16 @@ object JunoCommandParser {
   }
 
   private fun classifyCommand(lc: String, originalCmd: String): JunoIntent {
-    // 1. Stop listening / microphone control
+    // 1. Sleep / Stop listening / microphone control
+    if (matchesAny(
+        lc,
+        "go to sleep", "sleep juno", "sleep mike", "go sleep", "sleep now", "sleep",
+        "ঘুমাও", "সো যাও", "सो जाओ", "स्लीप",
+      )
+    ) {
+      return JunoIntent.GoToSleep
+    }
+
     if (matchesAny(
         lc,
         "stop listening", "stop mic", "mic off", "turn off mic", "turn off juno",

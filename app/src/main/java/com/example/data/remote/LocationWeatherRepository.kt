@@ -24,6 +24,7 @@ import org.json.JSONObject
 data class LiveLocationWeather(
   val weatherCondition: String,
   val localHour: Int?,
+  val isDay: Boolean?,
   val temperatureC: Double,
   val cityLabel: String,
 )
@@ -48,16 +49,35 @@ object LocationWeatherRepository {
   suspend fun fetchLiveLocationWeather(context: Context): Result<LiveLocationWeather> =
     withContext(Dispatchers.IO) {
       runCatching {
-        if (!hasLocationPermission(context)) {
-          error("Location permission is required for live weather sync.")
-        }
-        val loc = resolveBestLocation(context)
-          ?: error("Unable to read device location right now. Ensure Location is enabled.")
+        var latVal: Double? = null
+        var lonVal: Double? = null
+        var cityFromIp = ""
 
-        val lat = String.format(Locale.US, "%.4f", loc.latitude)
-        val lon = String.format(Locale.US, "%.4f", loc.longitude)
+        if (hasLocationPermission(context)) {
+          val loc = resolveBestLocation(context)
+          if (loc != null) {
+            latVal = loc.latitude
+            lonVal = loc.longitude
+          }
+        }
+
+        // Fallback to network IP geo/timezone when GPS is disabled, slow, or ungranted (e.g. indoor/emulator)
+        if (latVal == null || lonVal == null) {
+          val ipGeo = fetchIpGeoFallback()
+          if (ipGeo != null) {
+            latVal = ipGeo.first
+            lonVal = ipGeo.second
+            cityFromIp = ipGeo.third
+          }
+        }
+
+        val finalLat = latVal ?: error("Unable to resolve location or local time right now.")
+        val finalLon = lonVal ?: error("Unable to resolve location or local time right now.")
+
+        val lat = String.format(Locale.US, "%.4f", finalLat)
+        val lon = String.format(Locale.US, "%.4f", finalLon)
         val url =
-          "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,wind_speed_10m&timezone=auto"
+          "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,wind_speed_10m,is_day&timezone=auto"
 
         val request =
           Request.Builder()
@@ -76,11 +96,15 @@ object LocationWeatherRepository {
         val tempC = current.optDouble("temperature_2m", 24.0)
         val wmoCode = current.optInt("weather_code", 0)
         val windKmh = current.optDouble("wind_speed_10m", 0.0)
+        val isDay = if (current.has("is_day")) current.optInt("is_day", 1) == 1 else null
         val isoTime = current.optString("time", "")
 
         val condition = mapOpenMeteoToCondition(wmoCode, tempC, windKmh)
         val localHour = parseLocalHourFromIso(isoTime)
-        val city = resolveCityName(context, loc.latitude, loc.longitude)
+        val city =
+          cityFromIp.ifBlank {
+            resolveCityName(context, finalLat, finalLon)
+          }
         val tempRounded = Math.round(tempC).toInt()
         val label =
           if (city.isNotBlank()) "$city • ${tempRounded}°C"
@@ -89,11 +113,44 @@ object LocationWeatherRepository {
         LiveLocationWeather(
           weatherCondition = condition,
           localHour = localHour,
+          isDay = isDay,
           temperatureC = tempC,
           cityLabel = label,
         )
       }
     }
+
+  private fun fetchIpGeoFallback(): Triple<Double, Double, String>? {
+    // Primary lightweight GeoJS endpoint
+    runCatching {
+      val req = Request.Builder().url("https://get.geojs.io/v1/ip/geo.json").header("User-Agent", "MMS-Android/1.0").build()
+      client.newCall(req).execute().use { resp ->
+        if (resp.isSuccessful) {
+          val json = JSONObject(resp.body?.string() ?: "{}")
+          val lat = json.optString("latitude", "").toDoubleOrNull()
+          val lon = json.optString("longitude", "").toDoubleOrNull()
+          val city = json.optString("city", "").ifBlank { json.optString("country", "") }
+          if (lat != null && lon != null) return Triple(lat, lon, city)
+        }
+      }
+    }
+    // Secondary ipwho.is fallback
+    runCatching {
+      val req = Request.Builder().url("https://ipwho.is/").header("User-Agent", "MMS-Android/1.0").build()
+      client.newCall(req).execute().use { resp ->
+        if (resp.isSuccessful) {
+          val json = JSONObject(resp.body?.string() ?: "{}")
+          if (json.optBoolean("success", true)) {
+            val lat = json.optDouble("latitude", Double.NaN)
+            val lon = json.optDouble("longitude", Double.NaN)
+            val city = json.optString("city", "").ifBlank { json.optString("country", "") }
+            if (!lat.isNaN() && !lon.isNaN()) return Triple(lat, lon, city)
+          }
+        }
+      }
+    }
+    return null
+  }
 
   @SuppressLint("MissingPermission")
   private suspend fun resolveBestLocation(context: Context): Location? {
@@ -114,7 +171,6 @@ object LocationWeatherRepository {
       return lastKnown
     }
 
-    // Request a fresh coarse single fix on Android 11+ (minSdk = 30)
     val activeProvider =
       providers.firstOrNull { p -> runCatching { lm.isProviderEnabled(p) }.getOrDefault(false) }
         ?: return lastKnown
@@ -170,11 +226,6 @@ object LocationWeatherRepository {
     }
   }
 
-  /**
-   * Maps WMO Weather interpretation codes + ambient temperature (°C) + wind speed (km/h)
-   * directly to MMS scenic weather modes:
-   * Clear, Hot, Cold, Rainy, Storm, Snow, Cloudy, Windy.
-   */
   fun mapOpenMeteoToCondition(
     weatherCode: Int,
     tempCelsius: Double,
